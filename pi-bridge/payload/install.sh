@@ -402,6 +402,28 @@ install_sbin_tools() {
     done
 }
 
+# st-flash/st-info for the scanner's STM32H563, whose ST-LINK is plugged into
+# this box (issue #232). Built by pi-bridge/tools/build_stlink_h5.sh; Debian's
+# stlink-tools cannot identify an H5. The chips/ path is compiled in, so the
+# directory must stay at /usr/local/lib/stlink-h5.
+install_stlink_h5() {
+    local src="${PAYLOAD_ROOT}/usr/local/lib/stlink-h5"
+    local dest="/usr/local/lib/stlink-h5"
+    if [ ! -d "${src}" ]; then
+        log "no stlink-h5 in payload, skipping"
+        return 0
+    fi
+    mkdir -p "${dest}/chips" /usr/local/bin
+    install -o root -g root -m 0644 "${src}/chips/"*.chip "${dest}/chips/"
+    install -o root -g root -m 0644 "${src}/LICENSE" "${dest}/LICENSE"
+    local name
+    for name in st-flash st-info; do
+        install -o root -g root -m 0755 "${src}/${name}" "${dest}/${name}"
+        ln -sfn "${dest}/${name}" "/usr/local/bin/${name}"
+    done
+    log "installed st-flash/st-info (STM32H5 build) to ${dest}"
+}
+
 # ---------------------------------------------------------------------------
 # SD-wear + power-loss resilience (issue #210, #213)
 # ---------------------------------------------------------------------------
@@ -890,6 +912,7 @@ main() {
     ensure_nftables_include
     ensure_dnsmasq_reads_dropins
     install_sbin_tools
+    install_stlink_h5
     harden_storage
     ensure_cmdline_args
     install_wifi_override

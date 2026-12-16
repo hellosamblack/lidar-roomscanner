@@ -18,7 +18,7 @@ flash-and-observe.
 > | instead of | call |
 > |---|---|
 > | `cmake --build …` with the venv on `PATH` | `fw_build()` — parsed errors, `.bin` size |
-> | `st-info --probe` + `st-flash …` | `fw_flash()` — probes first, checks chipid `0x484` |
+> | `st-info --probe` + `st-flash …` | `fw_flash()` — probes first, checks chipid `0x484`; finds the ST-Link here or on the Pi bridge |
 > | `check_udp.py` / reading fps out of prose | `rig_status()`, `orientation_probe(mode="health")` |
 > | `capture.py --udp` while the UI is live | `rig_record(on=True/False)` — no stream contention |
 > | `analyze_capture.py <file>` | `capture_analyze(path)` — anomalies as JSON with offsets |
@@ -100,6 +100,13 @@ export LD_LIBRARY_PATH=~/scratchpad/stlink-build/src/build/lib
 ~/scratchpad/stlink-build/src/build/bin/st-flash --connect-under-reset --reset \
     write firmware/scanner-stream/build/Debug/scanner_stream.bin 0x08000000
 ```
+
+**The ST-Link is currently on the Pi bridge, not this box (#232, 2026-12-16).** `fw_flash()` handles
+that: it looks for a programmer locally, then on the bridge, whose payload ships an H5-capable
+`st-flash` in `/usr/local/lib/stlink-h5`. With JP2 on STLK, that one cable is also the board's only
+power; chipid `0x000` and a target voltage near 0 mean the jumper is still at 9-10. **Probing can reset
+the board**, so to inspect a wedged one, read RAM first (`st-flash --hot-plug read <file> 0x20000000
+0xA0000`): SRAM survives the reset, so the first dump still shows the state before it.
 
 `--connect-under-reset` is **required** — the NUCLEO's NRST isn't bridged to the ST-Link, so a plain
 hot-plug halt fails "Can not connect to target". Success = "Flash written and verified! jolly good!".

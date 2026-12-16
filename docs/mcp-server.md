@@ -599,6 +599,7 @@ own metrics if that field matters; omitted, it reports `None` rather than a gues
 **build** — `fw_build()`, `fw_flash()`, `run_tests()`, `impacted_tests()`. These encode
 the host facts that bite every session: Ninja comes from the venv, the packaged stlink
 1.8.0 cannot identify an H5 (a locally built `develop` is used, expect chipid `0x484`),
+`fw_flash(via="auto")` uses an ST-Link on this box or else the one on the Pi bridge (#232),
 and pytest must run with cwd=`host/`.
 
 **Test triage (local/agent fast path — CI still runs the whole suite).** The full

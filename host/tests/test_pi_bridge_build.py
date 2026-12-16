@@ -430,7 +430,7 @@ def test_no_payload_file_has_crlf_endings():
     # CRLF in a shell script or a NetworkManager keyfile fails on the Pi in ways
     # that read as "the file is wrong" rather than "the newlines are wrong".
     bad = [str(p.relative_to(PI)) for p in _payload_files()
-           if b"\r\n" in p.read_bytes()]
+           if b"\r\n" in p.read_bytes() and not p.read_bytes().startswith(b"\x7fELF")]
     assert not bad, f"CRLF line endings in {bad}"
 
 

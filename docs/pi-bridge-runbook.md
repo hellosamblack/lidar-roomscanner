@@ -256,6 +256,17 @@ states back from the Pi after the install runs. `bridge_status` in
 particular is where to start whenever a capture looks lossy and you suspect
 the wireless hop — read its `warnings` list first.
 
+### Flashing the scanner through the bridge (issue #232)
+
+The scanner's ST-Link USB cable is plugged into the Pi, so the Pi flashes and (with the board's JP2 on
+STLK) powers it. Use `fw_flash()`; `fw_flash(probe_only=True)` checks the link but can reset the board.
+By hand, on the Pi: `sudo st-flash --connect-under-reset --reset write fw.bin 0x08000000`. The binaries
+come from the payload (`usr/local/lib/stlink-h5`, built by `pi-bridge/tools/build_stlink_h5.sh`).
+
+To power-cycle the board remotely, on the Pi as root write `1`, wait 10 s, then write `0` to
+`/sys/bus/usb/devices/1-1:1.0/1-1-port2/disable`. Port 2 switches **all four** USB sockets, so the camera
+drops too.
+
 ## 6.5. Camera feed (issue #226)
 
 `roomscan-cam` is an **optional** unit on port 5001 (`CAM_PORT` build token), wlan0-only,

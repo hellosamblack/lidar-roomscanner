@@ -8,6 +8,7 @@ with cwd=host or `tests`/`tools` imports break.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -78,54 +79,102 @@ def fw_build(preset: str = "Debug", configure: bool = False) -> dict:
     return out
 
 
+#: Installed on the bridge by its payload (issue #232).
+BRIDGE_STLINK = "/usr/local/lib/stlink-h5"
+
+
+def _stlink_local(tool: str, args: list[str], timeout: int) -> dict:
+    if not STLINK_BIN.is_dir():
+        return {"ok": False, "stdout": "", "stderr": "", "missing": True,
+                "error": f"stlink build not found at {STLINK_BIN}; "
+                         "see the firmware-loop skill for how to build it"}
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = f"{STLINK_LIB}{os.pathsep}{env.get('LD_LIBRARY_PATH', '')}"
+    return _run([str(STLINK_BIN / tool), *args], cwd=REPO, env=env, timeout=timeout)
+
+
+def _stlink_bridge(tool: str, args: list[str], timeout: int) -> dict:
+    from tools.pi_bridge import ssh_run
+    # `timeout` on the Pi as well: killing the local ssh client does not stop the
+    # remote process, and a second st-flash must never overlap a live one.
+    return ssh_run(["sudo", "-n", "timeout", str(timeout), f"{BRIDGE_STLINK}/{tool}", *args],
+                   timeout=timeout + 20)
+
+
+def _probe_via(where: str) -> dict:
+    run = _stlink_local if where == "local" else _stlink_bridge
+    r = run("st-info", ["--probe"], 30)
+    text = (r.get("stdout") or "") + (r.get("stderr") or "")
+    m = re.search(r"chipid:\s*(0x[0-9a-fA-F]+)", text)
+    n = re.search(r"Found (\d+) stlink programmer", text)
+    chipid = m.group(1) if m else None
+    return {"via": where, "probe_ok": r["ok"], "programmers": int(n.group(1)) if n else 0,
+            "chipid": chipid, "chipid_expected": EXPECTED_CHIPID,
+            "chipid_match": chipid == EXPECTED_CHIPID, "probe_output": text[-800:],
+            **({"probe_error": r["error"]} if r.get("error") else {})}
+
+
 @mcp.tool()
-def fw_flash(bin_path: str = "", probe_only: bool = False) -> dict:
+def fw_flash(bin_path: str = "", probe_only: bool = False, via: str = "auto") -> dict:
     """Flash the firmware over SWD (`--connect-under-reset --reset`), or just probe.
+
+    `via` picks which machine's USB the ST-LINK is on: "local", "bridge" (the Pi
+    bridge, over ssh), or "auto" -- local if a programmer is found here, else the
+    bridge. The result's `via` says which one was used.
 
     Always probes first and reports the chipid: the packaged stlink returns 0x000
     for an H5, so a wrong chipid means the wrong st-flash is on PATH rather than a
-    hardware fault. Expected chipid is 0x484.
+    hardware fault. Expected chipid is 0x484. A chipid of 0x000 from the bridge
+    usually means the board has no power (check JP2). Even `probe_only` can RESET
+    the board, so do not probe during a capture or to inspect a wedged board.
     """
-    if not STLINK_BIN.is_dir():
-        return {"ok": False, "error": f"stlink build not found at {STLINK_BIN}; "
-                                      "see the firmware-loop skill for how to build it"}
-    env = dict(os.environ)
-    env["LD_LIBRARY_PATH"] = f"{STLINK_LIB}{os.pathsep}{env.get('LD_LIBRARY_PATH', '')}"
-
-    probe = _run([str(STLINK_BIN / "st-info"), "--probe"], cwd=REPO, env=env, timeout=30)
-    m = re.search(r"chipid:\s*(0x[0-9a-fA-F]+)", probe.get("stdout", ""))
-    chipid = m.group(1) if m else None
-    result = {"probe_ok": probe["ok"], "chipid": chipid,
-              "chipid_expected": EXPECTED_CHIPID,
-              "chipid_match": chipid == EXPECTED_CHIPID,
-              "probe_output": probe.get("stdout", "")[-800:]}
-    if probe_only:
-        result["ok"] = probe["ok"]
-        return result
-    if not probe["ok"] or chipid != EXPECTED_CHIPID:
-        result["ok"] = False
-        result["error"] = ("board not identified — check the USB/SWD link and that the "
-                           "locally built stlink is being used")
-        return result
-
+    if via not in ("auto", "local", "bridge"):
+        return {"ok": False, "error": f"via must be auto, local or bridge, not {via!r}"}
     target = Path(bin_path) if bin_path else FW_BIN
     if not target.is_absolute():
         target = REPO / target
-    if not target.is_file():
+    if not probe_only and not target.is_file():
+        return {"ok": False,
+                "error": f"no firmware binary at {rel(target)} — run fw_build() first"}
+
+    result = _probe_via("local" if via == "auto" else via)
+    if via == "auto" and not result["programmers"]:
+        result = _probe_via("bridge")
+    found = result["programmers"] > 0 and result["chipid_match"]
+    if probe_only:
+        result["ok"] = found
+        return result
+    if not found:
         result["ok"] = False
-        result["error"] = f"no firmware binary at {rel(target)} — run fw_build() first"
+        result["error"] = ("board not identified — check the USB/SWD link, the board's "
+                           "power (JP2), and that the H5-capable stlink is being used")
         return result
 
-    flash = _run([str(STLINK_BIN / "st-flash"), "--connect-under-reset", "--reset",
-                  "write", str(target), "0x08000000"], cwd=REPO, env=env, timeout=180)
-    text = flash.get("stdout", "") + flash.get("stderr", "")
+    if result["via"] == "local":
+        path, run = str(target), _stlink_local
+    else:
+        from tools.pi_bridge import _scp, ssh_run
+        path, run = "/tmp/scanner_stream.flash.bin", _stlink_bridge
+        push = _scp(path, target, push=True, timeout=60)
+        if not push["ok"]:
+            result.update(ok=False, error=f"could not copy firmware to the bridge: {push['error']}")
+            return result
+        want = hashlib.sha256(target.read_bytes()).hexdigest()
+        if want not in ssh_run(["sha256sum", path]).get("stdout", ""):
+            result.update(ok=False, error="firmware copy on the bridge is corrupt; not flashed")
+            return result
+    flash = run("st-flash", ["--connect-under-reset", "--reset", "write", path, "0x08000000"], 280)
+    text = (flash.get("stdout") or "") + (flash.get("stderr") or "")
+    verified = "Flash written and verified" in text
     result.update({
-        "ok": flash["ok"],
+        "ok": flash["ok"] and verified,
         "flashed": rel(target),
         "bytes": target.stat().st_size,
-        "verified": "Flash written and verified" in text or "jolly good" in text.lower(),
+        "verified": verified,
         "flash_output": text[-1500:],
     })
+    if flash.get("error"):
+        result["error"] = flash["error"]
     return result
 
 
