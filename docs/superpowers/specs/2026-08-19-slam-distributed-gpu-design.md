@@ -41,10 +41,14 @@ presumptively dead.**
   the hot loop. Local-first fallback and "is the remote up" health plumbing — the
   issue's stated infrastructure needs — only exist to serve (b)/(a), so they defer too.
 
+**Related (2026-12-16):** #231 (`2026-12-16-pi-appliance-client-compute-design.md`) proposes the same card
+for model distillation and for splat builds pulled from, and saved back to, a Pi-hosted appliance.
+
 ## Benchmark plan (feasibility spike, in order)
 
 1. **Characterize the link + host once:** sustained throughput and RTT between the boxes;
-   confirm the 4080 Mobile's actual VRAM (do not assume — every VRAM number in this
+   confirm the 4080 Mobile's actual VRAM (owner states 12 GB, 2026-12-16; still read it from the
+   driver before sizing a build — do not assume — every VRAM number in this
    program has burned us once); confirm the remote box's availability pattern with the
    owner (a laptop that sleeps is not a backend — this is a `needs/decision` item, not a
    measurement).

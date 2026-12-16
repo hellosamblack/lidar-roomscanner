@@ -14,7 +14,11 @@ Today the scanner rig (`STM32H563ZI` + `VL53L9CX` + `LSM6DSV16X` + Raspberry Pi 
 
 **Reframe:** Invert where compute lives. Make the **Raspberry Pi bridge node a standalone, zero-compute HTTPS appliance** (static asset server + `latest-wins` `RSCN` packet relay + capture/artifact file store), execute the live ToF transform and TSDF SLAM **on the client device's own CPU and GPU in the browser (`WebAssembly` + `WebGPU`)**, and allow any capable client (or an offline helper on the owner's **12 GB RTX 4080**) to save computed `.glb` meshes and `.spz` Gaussian splats **back onto the Pi** so lightweight devices (phones, tablets) can open the Pi's webpage and inspect finished 3D rooms with zero server running.
 
-## 2. Measured hardware & bandwidth envelope
+## 2. Hardware & bandwidth envelope (measured link and frame sizes; estimated compute)
+
+> **Correction (2026-12-16):** the Pi daemon load (`<10%` of one core, `<40 MB`), the browser transform
+> time (`~2–4 ms`) and the WebGPU SLAM time (`~1–3 ms`) are **estimates, not measurements**. Nothing has
+> run in a browser or on the Pi yet; Stage P0 and the P1 coexistence gate exist to replace them.
 
 From `2026-08-17-pi3-bridge-node-design.md`, `2026-08-27-rust-migration-feasibility.md`, and `2026-08-28-pi-bridge-webcam-datastream-design.md`:
 
@@ -23,6 +27,7 @@ From `2026-08-17-pi3-bridge-node-design.md`, `2026-08-27-rust-migration-feasibil
 - **Per-frame client compute size:** a `54×42` ToF frame has only **2,268 zones**.
   - `vl53l9-transform-c` (`1.5.0` or #230's `1.8.0`) is **15–22 files of pure portable C11 (`-lm` only)**; native x86 takes `1.3 ms/frame` and an unvectorized 250 MHz Cortex-M33 took `38 ms`, bounding Emscripten `WASM + SIMD128` in a browser Web Worker to **~2–4 ms/frame** on modern laptop/mobile CPUs.
   - Shipped SLAM (`Mapper.step`) is **SFLP IMU rotation prior + 2,268-ray TSDF raycast + 3×3 linear point-to-plane translation normal equations + hashed TSDF voxel update** — parallelizable across 36 WebGPU workgroups of 64 threads (`~1–3 ms/frame`), keeping vertices **zero-copy in client GPU buffers** for Three.js rendering.
+  - **That summary is the tracking core only.** The shipped pipeline also applies bounded-authority barometer Z (`Mapper._apply_baro_z`, with outlier rejection), the accelerometer ZUPT + coherence veto (`slam/motion.py`, BUG-067) and magnetometer yaw fusion (`docs/yaw-fusion.md`). A port without them is not comparable to the Python baseline, so Stage P0 must either port them or disable them in **both** arms before applying the 10% drift criterion.
 - **ML training / baking hardware:** owner's **i9-13900H + RTX 4080 (12 GB VRAM)** (`2026-08-19-slam-distributed-gpu-design.md`), well suited to (a) distilling compact `2M–15M`-parameter (`5–25 MB` FP16 `.onnx`) models for **ONNX Runtime Web (`ort-web` WebGPU execution provider)** and (b) running full `2M–3M`-splat `2DGS` / `MapAnything` reconstructions that OOM an 8 GiB card.
 
 ## 3. Hard platform constraint — Browser Secure Context (`https://`)
@@ -40,7 +45,7 @@ A core architectural invariant of this program is **never replacing fast, exact 
 | `RAW_3DMD` → Depth / IR / Confidence | **Classical C11 in WASM (`vl53l9-transform-c`)** | Factory OTP calibration + TNR + #230 pile-up/homogenizer is exact, 2–4 ms, zero training drift. |
 | Inter-frame 3-DoF tracking & TSDF fusion | **Classical WGSL WebGPU compute shaders** | Hardware SFLP quaternion + 3×3 point-to-plane linear solve on 2,268 rays is ~2 ms, zero hallucination, and generalizes to every room. End-to-end neural odometry on 54×42 ToF is explicitly **out of scope**. |
 | **ML Module M1:** Guided metric depth super-resolution (`54×42 → 256×192+`) | **RTX 4080 distilled FP16 ONNX → Browser `ort-web` WebGPU** | High-ROI ML fit: fuses coarse *true-metric* 54×42 ToF depth with sharp 720p Pi-webcam RGB edges (#226/#228) or multi-frame IR/depth bursts, trained on synthetic indoor RGB-D (Hypersim / ScanNet++ degraded to VL53L9CX optics/noise) + `Depth-Anything-3` teacher distillation. Sharpens furniture/doorframes before TSDF integration while preserving ToF metric scale. |
-| **ML Module M2:** Place-recognition / loop-closure descriptor | **RTX 4080 contrastive CNN/PointNet (`<2 MB` ONNX) → Browser WebGPU @ 1–2 Hz** | Solves #112 where hand-crafted ORB on 54×42 IR failed: embeds flat-fielded IR + depth patches into a compact global descriptor for pose-graph loop-closure candidate detection. |
+| **ML Module M2:** Place-recognition / loop-closure descriptor | **RTX 4080 contrastive CNN/PointNet (`<2 MB` ONNX) → Browser WebGPU @ 1–2 Hz** | Solves #112 where hand-crafted ORB on 54×42 IR failed: embeds flat-fielded IR + depth patches into a compact global descriptor for pose-graph loop-closure candidate detection. **Prior evidence is against the IR half:** ORB on this sensor's IR measured at the chance floor, and a static scene loses ~70% of correspondences per second to temporal noise (`2026-08-19-slam-relocalization-design.md`), so a learned descriptor must first pass that spec's revisit-vs-unrelated AUC test. |
 | **ML Module M3:** Offline photorealistic `2DGS` / `MapAnything` baking | **RTX 4080 client / local worker pulling `GET /api/captures/<id>` from Pi** | Runs `MapAnything` / depth-regularized `gsplat` `2DGS` (#132/#133) on the 12 GB 4080 and `PUT`s compressed `.spz` (`~6–10 MB`, ~10× smaller than `.ply`) + `.glb` back to the Pi for instant viewing on any device. |
 
 ## 5. Staged execution plan (hard gates between stages)
@@ -74,4 +79,4 @@ Gated on Stage P0/P1 (and #228 camera extrinsics for RGB-guided M1; IR+depth-onl
 - **Stage P0 (in-browser WebGPU SLAM) killed** if WGSL hashed-TSDF + WASM transform cannot sustain `≥25 fps` (`≤40 ms` p95) on the owner's primary client laptop/browser or fails to match Python/Open3D trajectory drift within `10%` on `imuTranslationError.bin` and `coffeeRoomCircuitNoMnt.bin`. If P0's SLAM half fails while WASM transform passes, narrow P1 to live raw-cloud preview + Pi capture storage + M3 offline RTX 4080 bake-and-save.
 - **Stage P1 (Pi 3 hosting) escalated to Pi 4/5 or killed** if the Pi 3's single shared USB2/Wi-Fi bus or 1 GB RAM cannot serve TLS WebSockets + `.bin` disk writes without inducing scanner frame drops or thermal throttling during the 5-minute coexistence gate.
 - **Stage P2 M1 (depth super-res) killed** if the distilled ONNX model introduces metric scale bias / bowed walls (>1.5% dimensional error vs raw ToF TSDF) or exceeds client WebGPU frame budget without improving `splat_compare` / `tof-scan-diagnosis` surface error.
-- **Stage P2 M2 (learned loop closure) killed** if any false-positive loop closure survives thresholding on multi-room / repetitive-corner captures.
+- **Stage P2 M2 (learned loop closure) killed** if revisit-vs-unrelated AUC is below 0.8 on the relocalization spec's control-arm protocol (run before any training investment beyond a spike), or if any false-positive loop closure survives thresholding on multi-room / repetitive-corner captures.

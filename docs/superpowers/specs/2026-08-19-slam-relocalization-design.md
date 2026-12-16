@@ -64,6 +64,9 @@ This kills #154's branch 1 by measurement, not by argument.
    re-anchor or revisit edge — representation-independent, and the one #154 item that
    ports regardless of branch.
 
+**Related (2026-12-16):** #231 (`2026-12-16-pi-appliance-client-compute-design.md`, module M2) proposes a
+learned IR + depth descriptor. It is held to the same AUC ≥ 0.8 bar as the scan-context spike below.
+
 ## Benchmark plan
 
 - **Fixture:** `DebugCapC.bin` (deliberate 2 s tracking kills) — already recorded, known
