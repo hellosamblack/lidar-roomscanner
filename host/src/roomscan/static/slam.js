@@ -818,6 +818,7 @@ export function createSlam(hub, sceneApi) {
         const detail = $('detailed-build-detail');
         const divergence = b.stats && b.stats.vertical_divergence;
         const driftFlagged = !!(divergence && divergence.diverged);
+        const closure = b.stats && b.stats.loop_closure;
         const haveSplitGap = !!(b.stats &&
             Number.isFinite(Number(b.stats.horizontal_gap_m)) &&
             Number.isFinite(Number(b.stats.vertical_gap_m)));
@@ -825,6 +826,7 @@ export function createSlam(hub, sceneApi) {
             : done && driftFlagged ? 'Detailed reconstruction saved — vertical drift warning'
             : done ? 'Detailed reconstruction saved'
             : b.phase === 'loading_cached' ? 'Loading saved detailed reconstruction'
+            : b.phase === 'closing_loops' ? 'Correcting drift'
             : b.phase === 'extracting_mesh' ? 'Extracting preview mesh'
             : processed ? 'Building detailed reconstruction' : 'Preparing detailed reconstruction';
         if (progress) progress.textContent = total ? `${processed} / ${total} · ${pct}%`
@@ -845,11 +847,15 @@ export function createSlam(hub, sceneApi) {
             else if (done && driftFlagged) detail.textContent =
                 `Vertical drift flagged: ${Number(divergence.peak_abs_m).toFixed(2)} m peak ` +
                 `barometer/trajectory disagreement, beginning at ${fmtTime(Number(divergence.first_trigger_s)) || '—'}.`;
+            else if (done && closure && closure.matches_used) detail.textContent =
+                `Drift corrected from ${closure.matches_used} revisited places · path moved by up to ` +
+                `${Number(closure.largest_correction_m).toFixed(2)} m.`;
             else if (done && haveSplitGap) detail.textContent =
                 `Saved reconstruction is ready · horizontal gap ${Number(b.stats.horizontal_gap_m).toFixed(2)} m · ` +
                 `vertical gap ${Number(b.stats.vertical_gap_m).toFixed(2)} m.`;
             else if (done) detail.textContent = 'Saved reconstruction is ready to inspect or download.';
             else if (b.phase === 'loading_cached') detail.textContent = 'Reading the saved mesh and preparing it for the viewport.';
+            else if (b.phase === 'closing_loops') detail.textContent = 'Matching places the scanner visited more than once, then rebuilding the map. This takes a few minutes.';
             else if (b.phase === 'extracting_mesh') detail.textContent = `Extracting a preview mesh at frame ${processed || '—'}; frame progress pauses briefly during this GPU step.`;
             else if (b.meshShown) detail.textContent = 'Rendering the latest reconstructed mesh below.';
             else if (b.mesh_every) detail.textContent = `Preparing the first mesh (updates every ${b.mesh_every} frames).`;

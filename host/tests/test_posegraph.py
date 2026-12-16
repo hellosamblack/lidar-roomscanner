@@ -145,7 +145,7 @@ def test_cli_close_loops_rebuilds_the_map_and_reports(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_load_frames_maybe_imu", lambda *a, **k: (frames, W, H, None))
     seen = {}
 
-    def fake(depth, conf, poses, ts, workers):
+    def fake(depth, conf, poses, ts, cfg, workers):
         seen["poses"] = poses.copy()
         out = poses.copy()
         out[:, 0, 3] += np.linspace(0, 0.5, n)

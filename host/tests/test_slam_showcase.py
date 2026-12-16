@@ -446,3 +446,50 @@ def test_from_capture_requests_quat_interp_when_the_lever_is_on(monkeypatch):
     # and with the lever off, legacy doubles without the kwarg must keep working
     # (the kwarg is only passed when the lever is on) — pinned by the fact that
     # test_from_capture_classmethod_loads_via_slam_cli above still passes.
+
+
+def _fake_correction(monkeypatch, fn):
+    from roomscan.slam import posegraph
+    monkeypatch.setattr(posegraph, "correct_run", fn)
+
+
+def test_loop_closure_publishes_the_corrected_map_and_path(monkeypatch):
+    import types
+    seen = {}
+
+    def fake(frames, mapper, ts):
+        seen["n"] = (len(frames), len(mapper.trajectory), len(ts))
+        seen["phase"] = w.latest().phase
+        poses = np.stack(mapper.trajectory)
+        poses[:, 0, 3] += 1.0
+        grid = types.SimpleNamespace(mesh=mapper.mesh)
+        return types.SimpleNamespace(poses=poses), grid, {"enabled": True, "matches_used": 2}
+
+    _fake_correction(monkeypatch, fake)
+    w = PostProcessWorker(_wall_sequence(6), W, H, mesh_every=3, voxel_size=0.02, loop_closure=True)
+    w.run()
+    final = w.latest()
+    assert seen == {"n": (6, 6, 6), "phase": "closing_loops"}
+    assert final.done and final.stats["loop_closure"]["matches_used"] == 2
+    assert final.trajectory[0][0, 3] == pytest.approx(1.0, abs=0.05)
+    assert _verts(final) > 0
+
+
+def test_a_failed_correction_still_delivers_the_uncorrected_build(monkeypatch):
+    def boom(frames, mapper, ts):
+        raise MemoryError("no room")
+
+    _fake_correction(monkeypatch, boom)
+    w = PostProcessWorker(_wall_sequence(6), W, H, mesh_every=3, voxel_size=0.02, loop_closure=True)
+    w.run()
+    final = w.latest()
+    assert final.done and _verts(final) > 0
+    assert "no room" in final.stats["loop_closure"]["error"]
+    assert "error" not in final.stats        # that key means "do not save this build"
+
+
+def test_loop_closure_is_off_unless_asked_for(monkeypatch):
+    _fake_correction(monkeypatch, lambda *a: pytest.fail("must not run"))
+    w = PostProcessWorker(_wall_sequence(4), W, H, mesh_every=3, voxel_size=0.02)
+    w.run()
+    assert "loop_closure" not in w.latest().stats

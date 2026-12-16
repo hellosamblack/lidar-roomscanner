@@ -62,7 +62,7 @@ def build_manifest(capture: str | Path, preset: DetailedSlamPreset, *, stats: di
     return {"schema": 1, "created_unix_s": round(time.time(), 3),
             "capture": capture_identity(capture), "preset": asdict(preset),
             "preset_fingerprint": preset.fingerprint(), "estimate": estimate,
-            "loop_closure": loop_closure or {"enabled": False, "decision": "offline-only pending gate"},
+            "loop_closure": loop_closure or {"enabled": False},
             "stats": stats}
 
 

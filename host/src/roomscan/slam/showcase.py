@@ -121,13 +121,16 @@ class PostProcessWorker:
     the convenience constructor for the live panel path."""
 
     def __init__(self, frames, width: int, height: int,
-                 mesh_every: int = _MESH_EVERY, imu_aux=None, **mapper_kwargs):
+                 mesh_every: int = _MESH_EVERY, imu_aux=None,
+                 loop_closure: bool = False, **mapper_kwargs):
         self._frames = frames
         self._imu_aux = imu_aux          # per-frame (ImuRawBatch|None, quat_offset_us|None)
         self._width = width
         self._height = height
         self._mesh_every = max(1, int(mesh_every))
         self._mapper_kwargs = mapper_kwargs
+        self._loop_closure = bool(loop_closure)
+        self._tracked = []               # frames that produced a pose, for loop closure
         # Mapper appends one trajectory pose only when step() returns.  Keep the
         # matching environment samples explicitly so a skipped/corrupt frame
         # cannot shift the barometer detector onto the wrong pose.
@@ -170,13 +173,35 @@ class PostProcessWorker:
         return [float(frame[5]) for frame in self._frames]
 
     # ---- worker side -----------------------------------------------------
+    def _close_loops(self, mapper: Mapper, total: int):
+        """(mesh, trajectory, report), or None to keep the tracked map as it is.
+
+        A failure here must not cost the user the finished build, so it is
+        reported in the stats and the uncorrected map is published."""
+        from .posegraph import correct_run
+        with self._lock:
+            mesh = self._latest.mesh if self._latest is not None else None
+            self._latest = Progress((total - 0.001) / total, mesh, list(mapper.trajectory),
+                                    False, None, "closing_loops")
+        try:
+            r, grid, report = correct_run(self._tracked, mapper, self._trajectory_timestamps)
+            if grid is None:
+                return None, None, report
+            return grid.mesh(), list(r.poses), report
+        except Exception as exc:
+            return None, None, {"enabled": True, "error": f"{type(exc).__name__}: {exc}"}
+
     def _publish(self, mapper: Mapper, frames_done: int, total: int, done: bool) -> None:
-        mesh = mapper.mesh()
+        mesh, trajectory, closure = None, None, None
+        if done and self._loop_closure and self._tracked:
+            mesh, trajectory, closure = self._close_loops(mapper, total)
+        if mesh is None:
+            mesh, trajectory = mapper.mesh(), mapper.trajectory
         stats = None
         if done:
-            tstats = _metrics.trajectory_stats(mapper.trajectory)
+            tstats = _metrics.trajectory_stats(trajectory)
             divergence = _metrics.baro_divergence_stats(
-                mapper.trajectory, self._trajectory_pressures, self._trajectory_timestamps)
+                trajectory, self._trajectory_pressures, self._trajectory_timestamps)
             stats = {
                 "frames": frames_done,
                 "gap_m": tstats["start_end_gap_m"],
@@ -196,10 +221,12 @@ class PostProcessWorker:
                 # `area_m2` and the UI renders an em dash.
                 "area_m2": _footprint_of(mesh),
             }
+            if closure is not None:
+                stats["loop_closure"] = closure
         progress = Progress(
             fraction=(frames_done / total) if total else 1.0,
             mesh=mesh,
-            trajectory=list(mapper.trajectory),
+            trajectory=list(trajectory),
             done=done,
             stats=stats,
             phase="offline_only" if done else "frames",
@@ -285,6 +312,7 @@ class PostProcessWorker:
         total = len(self._frames)
         self._trajectory_pressures = []
         self._trajectory_timestamps = []
+        self._tracked = []
         try:
             mapper = Mapper(self._width, self._height, **self._mapper_kwargs)
         except Exception:
@@ -308,6 +336,8 @@ class PostProcessWorker:
                             imu_raw=imu_raw, quat_offset_us=offset)
                 self._trajectory_pressures.append(pressure)
                 self._trajectory_timestamps.append(t_s)
+                if self._loop_closure:
+                    self._tracked.append((depth, reflectance, confidence))
             except TsdfCapacityError as exc:
                 # NOT a bad frame -- the map has outgrown the device and every
                 # remaining frame would raise the same thing. `continue` here

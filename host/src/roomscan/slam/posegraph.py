@@ -15,6 +15,7 @@ keeps those edges out; any closure quoted as evidence must use it.
 from __future__ import annotations
 
 import multiprocessing as mp
+import os
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -50,6 +51,9 @@ class PoseGraphConfig:
     min_margin: float = 0.05           # fitness lead over the best different solution
     odom_var_per_m: float = 0.01       # odometry random walk, m^2 per metre walked
     loop_sigma_m: float = 0.05
+    refine: bool = True                # second round, around the corrected path
+    refine_radius_m: float = 0.6       # places are close by then, so search near and
+    refine_min_fitness: float = 0.55   # accept less overlap than the first round may
     max_edge_error: float = 3.0        # sigmas; larger after optimisation = wrong edge
 
 
@@ -310,7 +314,15 @@ def close_loops(depth_mm, confidence, poses, ts, cfg: PoseGraphConfig | None = N
     poses, ts = np.asarray(poses, np.float64), np.asarray(ts, np.float64)
     nodes = np.unique(np.r_[np.arange(0, len(poses), cfg.node_every), len(poses) - 1])
     good, weak, n_cand = find_edges(depth_mm, confidence, poses, ts, nodes, cfg, workers)
-    return _apply(poses, nodes, good, weak, n_cand, cfg)
+    first = _apply(poses, nodes, good, weak, n_cand, cfg)
+    if not (cfg.refine and first.edges):
+        return first
+    near = replace(cfg, search_base_m=cfg.refine_radius_m, search_rate=0.0,
+                   min_fitness=cfg.refine_min_fitness)
+    good, weak, n_near = find_edges(depth_mm, confidence, first.poses, ts, nodes, near, workers)
+    # Offsets are absolute, so both rounds are solved together from the original path.
+    extra = [e for e in good if np.linalg.norm(e.correction) < cfg.refine_radius_m]
+    return _apply(poses, nodes, first.edges + extra, first.rejected + weak, n_cand + n_near, cfg)
 
 
 def _apply(poses, nodes, good, weak, n_cand, cfg) -> PoseGraphResult:
@@ -323,3 +335,39 @@ def _apply(poses, nodes, good, weak, n_cand, cfg) -> PoseGraphResult:
     out = poses.copy()
     out[:, :3, 3] += shift
     return PoseGraphResult(out, nodes, kept, weak + dropped, n_cand)
+
+
+def correct_run(frames, mapper, ts, *, device="CPU:0", workers: int | None = None,
+                cfg: PoseGraphConfig | None = None):
+    """Close loops over a finished `Mapper` run and rebuild its map.
+
+    `frames` are the loader's tuples, one per pose in `mapper.trajectory`.
+    The rebuild defaults to the CPU because the tracked map is still alive on the
+    compute device, and a room-sized pair does not fit in 8 GB of VRAM.
+    Returns (result, rebuilt TsdfMap or None when nothing matched, report)."""
+    from .tsdf import TsdfMap
+    before = np.stack(mapper.trajectory)
+    conf = None if frames[0][2] is None else np.stack([f[2] for f in frames])
+    if workers is None:
+        workers = max(1, (os.cpu_count() or 2) - 2)
+    r = close_loops(np.stack([f[0] for f in frames]), conf, before, ts, cfg, workers=workers)
+    used, _ = mapper._tsdf.block_usage()
+    report = {
+        "enabled": True, "revisits_compared": r.candidates, "matches_used": len(r.edges),
+        "largest_correction_m": float(np.linalg.norm((r.poses - before)[:, :3, 3], axis=1).max()),
+        "start_end_gap_before_m": float(np.linalg.norm(before[-1, :3, 3] - before[0, :3, 3])),
+        "start_end_gap_after_m": float(np.linalg.norm(r.poses[-1, :3, 3] - r.poses[0, :3, 3])),
+        "blocks_before": used, "blocks_after": used}
+    if not r.edges:
+        return r, None, report
+    old = mapper._tsdf
+    grid = TsdfMap(voxel_size=old.voxel_size, weight_threshold=old.weight_threshold,
+                   block_count=old.block_count, device=device)
+    for frame, lost, pose in zip(frames, mapper.lost_flags, r.poses):
+        if lost:                       # its pose is a frozen guess, as in the live path
+            continue
+        color = None if frame[1] is None else mapper._reflectance_color(frame[1])
+        grid.integrate(mapper._gate_confidence(frame[0], frame[2]), mapper._intr,
+                       np.linalg.inv(pose), color=color)
+    report["blocks_after"] = grid.block_usage()[0]
+    return r, grid, report

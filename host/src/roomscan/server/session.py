@@ -3598,7 +3598,9 @@ class DetailedRunner:
             if status["current"] and not force:
                 return {"started": False, "reason": "current sidecar exists", "status": status}
             kw = self.preset.mapper_kwargs()
-            worker = PostProcessWorker.from_capture(str(capture), mesh_every=self.preset.mesh_every, **kw)
+            worker = PostProcessWorker.from_capture(
+                str(capture), mesh_every=self.preset.mesh_every,
+                loop_closure=self.preset.loop_closure, **kw)
             worker.start()
             prep = MeshPrep(vertex_budget=150000, fps_budget_ms=8.0,
                             packer=pack_mesh)
@@ -3842,7 +3844,8 @@ class DetailedRunner:
         os.replace(tum_tmp, paths["tum"])
         est = estimate_seconds(len(worker.timestamps), self.preset,
                                cuda=preferred_device().startswith("CUDA"))
-        manifest = build_manifest(capture, self.preset, stats=progress.stats or {}, estimate=est)
+        manifest = build_manifest(capture, self.preset, stats=progress.stats or {}, estimate=est,
+                                  loop_closure=(progress.stats or {}).get("loop_closure"))
         write_manifest_atomic(paths["manifest"], manifest)  # commit marker is deliberately last
         self._bus.publish(f"[detailed] saved {paths['ply'].name}")
 
