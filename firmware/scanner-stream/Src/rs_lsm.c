@@ -205,7 +205,7 @@ uint8_t g_lsm_if_cfg = 0xFF;          /* diagnostic: IF_CFG (0x03) readback -- S
 uint8_t g_lsm_slv0_add = 0xFF;        /* diagnostic: SLV0_ADD readback -- confirms slave-cfg latched */
 uint8_t g_lsm_ctrl7_pre = 0xFF;       /* diagnostic: CTRL7 as found -- AH_QVAR_EN=bit7 steals SDx/SCx pins */
 
-static lsm6dsv16x_ctx_t g_ctx = {
+static stmdev_ctx_t g_ctx = {
     .write_reg = lsm_i3c_write,
     .read_reg = lsm_i3c_read,
     .mdelay = lsm_mdelay,
@@ -297,9 +297,9 @@ static int rs_lsm_shub_init(void) {
      * master block can hold stale/wedged state from a prior config. RST_MASTER_REGS resets ONLY
      * the I2C-master interface + its config/output regs -- not the chip, not the I3C address.
      * Pulse it before (re)configuring. Must be manually asserted then de-asserted (AN5763 7.2.1). */
-    lsm6dsv16x_sh_reset_set(&g_ctx, 1);
+    lsm6dsv16x_set_sh_reset(&g_ctx, 1);
     lsm_mdelay(1);
-    lsm6dsv16x_sh_reset_set(&g_ctx, 0);
+    lsm6dsv16x_set_sh_reset(&g_ctx, 0);
     lsm_mdelay(1);
 
     /* The aux-master pins are muxed SDx/AH1/QVAR1 and SCx/AH2/QVAR2: if the analog-hub / Qvar
@@ -316,18 +316,18 @@ static int rs_lsm_shub_init(void) {
 
     /* Enable the sensor-hub master's internal pull-ups on the aux SENS_I2C bus --
      * without these the master can't drive SDx/SCx and never completes a cycle. */
-    lsm6dsv16x_sh_master_interface_pull_up_set(&g_ctx, 1);
-    lsm6dsv16x_sh_write_mode_set(&g_ctx, LSM6DSV16X_ONLY_FIRST_CYCLE);
-    lsm6dsv16x_sh_syncro_mode_set(&g_ctx, LSM6DSV16X_SH_TRG_XL_GY_DRDY);
+    lsm6dsv16x_set_sh_master_interface_pull_up(&g_ctx, 1);
+    lsm6dsv16x_set_sh_write_mode(&g_ctx, LSM6DSV16X_ONLY_FIRST_CYCLE);
+    lsm6dsv16x_set_sh_syncro_mode(&g_ctx, LSM6DSV16X_SH_TRG_XL_GY_DRDY);
     for (int i = 0; i < (int)(sizeof inits / sizeof inits[0]); i++) {
         lsm6dsv16x_sh_cfg_write_t w = { inits[i].addr, inits[i].reg, inits[i].val };
         if (lsm6dsv16x_sh_cfg_write(&g_ctx, &w) != 0) {
             return -1;
         }
-        lsm6dsv16x_sh_slave_connected_set(&g_ctx, LSM6DSV16X_SLV_0);
-        lsm6dsv16x_sh_master_set(&g_ctx, 1);
+        lsm6dsv16x_set_sh_slave_connected(&g_ctx, LSM6DSV16X_SLV_0);
+        lsm6dsv16x_set_sh_master(&g_ctx, 1);
         HAL_Delay(20);   /* let the write-once fire on an XL/GY trigger cycle */
-        lsm6dsv16x_sh_master_set(&g_ctx, 0);
+        lsm6dsv16x_set_sh_master(&g_ctx, 0);
         HAL_Delay(5);
     }
 
@@ -340,12 +340,12 @@ static int rs_lsm_shub_init(void) {
         lsm6dsv16x_sh_slv_cfg_read(&g_ctx, 2, &r2) != 0) {
         return -2;
     }
-    lsm6dsv16x_sh_slave_connected_set(&g_ctx, LSM6DSV16X_SLV_0_1_2);
-    lsm6dsv16x_sh_data_rate_set(&g_ctx, LSM6DSV16X_SH_60Hz);
-    lsm6dsv16x_fifo_sh_batch_slave_set(&g_ctx, 0, 1);
-    lsm6dsv16x_fifo_sh_batch_slave_set(&g_ctx, 1, 1);
-    lsm6dsv16x_fifo_sh_batch_slave_set(&g_ctx, 2, 1);
-    lsm6dsv16x_sh_master_set(&g_ctx, 1);
+    lsm6dsv16x_set_sh_slave_connected(&g_ctx, LSM6DSV16X_SLV_0_1_2);
+    lsm6dsv16x_set_sh_data_rate(&g_ctx, LSM6DSV16X_SH_60Hz);
+    lsm6dsv16x_set_fifo_sh_batch_slave(&g_ctx, 0, 1);
+    lsm6dsv16x_set_fifo_sh_batch_slave(&g_ctx, 1, 1);
+    lsm6dsv16x_set_fifo_sh_batch_slave(&g_ctx, 2, 1);
+    lsm6dsv16x_set_sh_master(&g_ctx, 1);
 
     /* DIAG: IF_CFG (main bank) holds the aux-bus pull-up enable. SHUB_PU_EN is bit6 -- if it
      * reads 0 here despite sh_master_interface_pull_up_set(1), the pull-up write isn't landing
@@ -356,10 +356,10 @@ static int rs_lsm_shub_init(void) {
     /* DIAG: MASTER_CONFIG + SLV0_ADD (SHUB bank) -- confirm enable + slave-cfg latched.
      * MASTER_CONFIG: MASTER_ON=bit2, AUX_SENS_ON=bits1:0, WRITE_ONCE=bit6, START_CONFIG=bit5.
      * SLV0_ADD: 7-bit addr in bits7:1, rw_0 in bit0 (expect 0x5C<<1 | 1 = 0xB9 for LPS22DF read). */
-    lsm6dsv16x_mem_bank_set(&g_ctx, LSM6DSV16X_SENSOR_HUB_MEM_BANK);
+    lsm6dsv16x_set_mem_bank(&g_ctx, LSM6DSV16X_SENSOR_HUB_MEM_BANK);
     lsm6dsv16x_read_reg(&g_ctx, LSM6DSV16X_MASTER_CONFIG, &g_lsm_master_config, 1);
     lsm6dsv16x_read_reg(&g_ctx, LSM6DSV16X_SLV0_ADD, &g_lsm_slv0_add, 1);
-    lsm6dsv16x_mem_bank_set(&g_ctx, LSM6DSV16X_MAIN_MEM_BANK);
+    lsm6dsv16x_set_mem_bank(&g_ctx, LSM6DSV16X_MAIN_MEM_BANK);
     return 0;
 }
 
@@ -430,23 +430,23 @@ static void rs_lsm_shub_demux(const lsm6dsv16x_fifo_out_raw_t *w, rs_lsm_sample_
 
 int rs_lsm_init(void) {
     uint8_t whoami = 0;
-    if (lsm6dsv16x_device_id_get(&g_ctx, &whoami) != 0 || whoami != LSM6DSV16X_ID) {
+    if (lsm6dsv16x_get_device_id(&g_ctx, &whoami) != 0 || whoami != LSM6DSV16X_ID) {
         return -1;
     }
 
     /* NB: no GLOBAL_RST here -- a software reset drops the I3C dynamic address the
      * controller assigned via ENTDAA (the device would fall off 0x50), so we configure
      * from the power-on-reset register defaults instead. */
-    lsm6dsv16x_block_data_update_set(&g_ctx, 1);
+    lsm6dsv16x_set_block_data_update(&g_ctx, 1);
 
     /* Accel + gyro must run for SFLP to fuse. High-performance mode (anti-alias filter on),
      * high ODR, and generous full scale -- see RS_LSM_* tuning knobs at the top of this file. */
-    lsm6dsv16x_xl_mode_set(&g_ctx, LSM6DSV16X_XL_HIGH_PERFORMANCE_MD);
-    lsm6dsv16x_gy_mode_set(&g_ctx, LSM6DSV16X_GY_HIGH_PERFORMANCE_MD);
-    lsm6dsv16x_xl_full_scale_set(&g_ctx, RS_LSM_XL_FS);
-    lsm6dsv16x_gy_full_scale_set(&g_ctx, RS_LSM_GY_FS);
-    if (lsm6dsv16x_xl_data_rate_set(&g_ctx, RS_LSM_XL_GY_ODR) != 0 ||
-        lsm6dsv16x_gy_data_rate_set(&g_ctx, RS_LSM_XL_GY_ODR) != 0) {
+    lsm6dsv16x_set_xl_mode(&g_ctx, LSM6DSV16X_XL_HIGH_PERFORMANCE_MD);
+    lsm6dsv16x_set_gy_mode(&g_ctx, LSM6DSV16X_GY_HIGH_PERFORMANCE_MD);
+    lsm6dsv16x_set_xl_full_scale(&g_ctx, RS_LSM_XL_FS);
+    lsm6dsv16x_set_gy_full_scale(&g_ctx, RS_LSM_GY_FS);
+    if (lsm6dsv16x_set_xl_data_rate(&g_ctx, RS_LSM_XL_GY_ODR) != 0 ||
+        lsm6dsv16x_set_gy_data_rate(&g_ctx, RS_LSM_XL_GY_ODR) != 0) {
         return -3;
     }
 
@@ -454,28 +454,28 @@ int rs_lsm_init(void) {
      * enabling, so the filter never runs a cycle at the POR bandwidth. LPF1 is only available in
      * high-performance mode -- which we selected above -- and must not be used if the OIS/EIS
      * chains are ever enabled (AN5763 3.9); this build enables neither. */
-    lsm6dsv16x_filt_gy_lp1_bandwidth_set(&g_ctx, RS_LSM_GY_LPF1_BW);
-    lsm6dsv16x_filt_gy_lp1_set(&g_ctx, RS_LSM_GY_LPF1_ON);
+    lsm6dsv16x_set_filt_gy_lp1_bandwidth(&g_ctx, RS_LSM_GY_LPF1_BW);
+    lsm6dsv16x_set_filt_gy_lp1(&g_ctx, RS_LSM_GY_LPF1_ON);
 
     /* SFLP game rotation vector -> FIFO. (LSM config persists across MCU -rst, so
      * explicitly set game_rotation to the desired state rather than skipping the call.) */
-    lsm6dsv16x_sflp_data_rate_set(&g_ctx, RS_LSM_SFLP_ODR);
-    lsm6dsv16x_sflp_game_rotation_set(&g_ctx, RS_LSM_SFLP_ON);
+    lsm6dsv16x_set_sflp_data_rate(&g_ctx, RS_LSM_SFLP_ODR);
+    lsm6dsv16x_set_sflp_game_rotation(&g_ctx, RS_LSM_SFLP_ON);
     lsm6dsv16x_fifo_sflp_raw_t sflp_batch = {
         .game_rotation = RS_LSM_SFLP_ON,
         .gravity = RS_LSM_SFLP_BATCH_AUX,
         .gbias = RS_LSM_SFLP_BATCH_AUX,
     };
-    lsm6dsv16x_fifo_sflp_batch_set(&g_ctx, sflp_batch);
+    lsm6dsv16x_set_fifo_sflp_batch(&g_ctx, sflp_batch);
 
 #if RS_LSM_RAW_BATCH
     /* Raw gyro/accel + the LSM timestamp into the same FIFO (see RS_LSM_RAW_BATCH above).
      * TIMESTAMP_EN must be on for the counter to run at all; DEC_TS_BATCH = DEC_1 stamps
      * every batch-counter tick, i.e. one timestamp word per XL/GY sample time. */
-    lsm6dsv16x_fifo_xl_batch_set(&g_ctx, RS_LSM_XL_BDR);
-    lsm6dsv16x_fifo_gy_batch_set(&g_ctx, RS_LSM_GY_BDR);
-    lsm6dsv16x_timestamp_set(&g_ctx, 1);
-    lsm6dsv16x_fifo_timestamp_batch_set(&g_ctx, LSM6DSV16X_TMSTMP_DEC_1);
+    lsm6dsv16x_set_fifo_xl_batch(&g_ctx, RS_LSM_XL_BDR);
+    lsm6dsv16x_set_fifo_gy_batch(&g_ctx, RS_LSM_GY_BDR);
+    lsm6dsv16x_set_timestamp(&g_ctx, 1);
+    lsm6dsv16x_set_fifo_timestamp_batch(&g_ctx, LSM6DSV16X_TMSTMP_DEC_1);
 #endif
 
 #if RS_LSM_ENABLE_SHUB
@@ -500,14 +500,14 @@ int rs_lsm_init(void) {
      * and the host keeps its nominal-tick fallback. */
     {
         int8_t ff = 0;
-        if (lsm6dsv16x_odr_cal_reg_get(&g_ctx, &ff) == 0) {
+        if (lsm6dsv16x_get_odr_cal_reg(&g_ctx, &ff) == 0) {
             g_lsm_freq_fine = ff;
             g_lsm_freq_fine_valid = 1u;
         }
     }
 
     /* Continuous FIFO. */
-    if (lsm6dsv16x_fifo_mode_set(&g_ctx, LSM6DSV16X_STREAM_MODE) != 0) {
+    if (lsm6dsv16x_set_fifo_mode(&g_ctx, LSM6DSV16X_STREAM_MODE) != 0) {
         return -7;
     }
 
@@ -521,10 +521,10 @@ int rs_lsm_init(void) {
         wk.inactivity_cfg.wu_inact_ths_w = RS_LSM_WAKE_THS_WEIGHT;
         wk.threshold = RS_LSM_WAKE_THS;
         wk.duration = RS_LSM_WAKE_DUR;
-        lsm6dsv16x_act_thresholds_set(&g_ctx, &wk);
-        lsm6dsv16x_act_mode_set(&g_ctx, LSM6DSV16X_XL_AND_GY_NOT_AFFECTED);
+        lsm6dsv16x_set_act_thresholds(&g_ctx, &wk);
+        lsm6dsv16x_set_act_mode(&g_ctx, LSM6DSV16X_XL_AND_GY_NOT_AFFECTED);
         lsm6dsv16x_interrupt_mode_t irq = { .enable = 1, .lir = 1 };
-        lsm6dsv16x_interrupt_enable_set(&g_ctx, irq);
+        lsm6dsv16x_set_interrupt_enable(&g_ctx, irq);
     }
     return 0;
 }
@@ -562,7 +562,7 @@ static rs_lsm_shub_latch_t g_shub_latch = { 0 };
 
 uint8_t rs_lsm_shub_status_raw(void) {
     lsm6dsv16x_status_master_t st = { 0 };
-    lsm6dsv16x_sh_status_get(&g_ctx, &st);
+    lsm6dsv16x_get_sh_status(&g_ctx, &st);
     return (uint8_t)(st.sens_hub_endop | (st.slave0_nack << 3) | (st.slave1_nack << 4) |
                      (st.slave2_nack << 5) | (st.slave3_nack << 6) | (st.wr_once_done << 7));
 }
@@ -582,7 +582,7 @@ int rs_lsm_read_timestamp(uint32_t *ticks) {
     if (ticks == NULL) {
         return -1;
     }
-    return (lsm6dsv16x_timestamp_raw_get(&g_ctx, ticks) == 0) ? 0 : -1;
+    return (lsm6dsv16x_get_timestamp_raw(&g_ctx, ticks) == 0) ? 0 : -1;
 }
 
 /* Shared implementation for rs_lsm_read_latest_raw() / rs_lsm_read_latest_raw_abortable()
@@ -631,7 +631,7 @@ static int rs_lsm_read_latest_raw_impl(rs_lsm_sample_t *out, rs_lsm_raw_word_t *
 #endif
 
     lsm6dsv16x_fifo_status_t status;
-    if (lsm6dsv16x_fifo_status_get(&g_ctx, &status) != 0) {
+    if (lsm6dsv16x_get_fifo_status(&g_ctx, &status) != 0) {
         return -1;
     }
     if (status.fifo_ovr) {
@@ -655,7 +655,7 @@ static int rs_lsm_read_latest_raw_impl(rs_lsm_sample_t *out, rs_lsm_raw_word_t *
             }
         }
         lsm6dsv16x_fifo_out_raw_t word;
-        if (lsm6dsv16x_fifo_out_raw_get(&g_ctx, &word) != 0) {
+        if (lsm6dsv16x_get_fifo_out_raw(&g_ctx, &word) != 0) {
             break;
         }
         if (word.tag < 32) {
