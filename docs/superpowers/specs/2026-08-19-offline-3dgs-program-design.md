@@ -51,13 +51,42 @@ are taken with RTAB-Map; plan A (RTAB-Map-only frames) is measured **before** pl
    CAD output (volumetric focus; mesh via rendered-depth TSDF fusion degrades geometry).
    One benchmark round, numbers recorded, issue closes.
 4. **#133 (SuGaR) is the CAD-mesh arm, entered only when a watertight mesh is actually
-   wanted** and only after the posed-set + depth-regularized substrate exists — SuGaR on
-   under-constrained photometry-only gaussians would measure the substrate's absence,
-   not SuGaR. Known risks go in the protocol up front: Poisson floaters (mitigate with
+   wanted — and gated behind `gsplat` 2DGS first (2026-12-16 update below)** and only after
+   the posed-set + depth-regularized substrate exists — SuGaR on under-constrained
+   photometry-only gaussians would measure the substrate's absence, not SuGaR. Known risks
+   go in the protocol up front: Poisson floaters (mitigate with
    `--project_mesh_on_surface_points`), VRAM spikes at high octree depth (the source
    report sized these against 16 GB; our card is 8 GiB — chunked projection is
    mandatory, and a remote build via the distributed-GPU spec is the fallback), and no
    `transforms.json` extrinsics field (hand-eye applied before writing the JSON).
+
+## 2026-12-16 Landscape Review — Photogrammetry vs. 3DGS vs. 2DGS & Feed-Forward 3D Models
+
+### Scene representation & reconstruction method comparison
+
+| Approach | Visual realism | Planar wall / CAD geometry | Indoor drywall robustness | Role in `lidar-roomscanner` |
+| --- | --- | --- | --- | --- |
+| **Classic Photogrammetry** (COLMAP SfM + MVS + UV-textured mesh) | Medium — UV projection ghosts/tears on thin geometry (chair legs, cables) and fails on specular monitors/glass | Sharp only where textured; noisy/holy on blank walls | **Poor** — sparse keypoint SfM stalls on featureless painted walls (measured 72% frame-registration ceiling on Sam Office) | **Rejected as primary path.** Retain COLMAP only as an optional refinement/undistortion benchmark arm in `splat_sfm_probe` until posed or feed-forward ingest retires it. |
+| **Volumetric 3DGS** (standard `gsplat` 3D ellipsoids) | **Best** — handles thin structures, specularities, and real-time WebGL (`gaussian-splats-3d`) | **Weak** — volumetric ellipsoids sit off-surface as "fuzz"; post-hoc Poisson mesh extraction (SuGaR, #133) is VRAM-heavy and floater-prone | Weak photometry-only ("snowglobe"), **strong** once depth-regularized | **Current baseline** for visual digital-twin walkthroughs. |
+| **Surface-Aligned Splatting (`2DGS` / `PGSR`)** | Near-identical to 3DGS | **Strong** — collapses 3D ellipsoids into oriented planar 2D Gaussian disks (`surfels`) with normal-consistency + depth-distortion losses, enabling direct TSDF/marching-cubes wall extraction | **Strong** when paired with depth + surface-normal priors | **Preferred upgrade path ahead of SuGaR (#133).** `nerfstudio-project/gsplat` natively provides `rasterization_2dgs` inside our existing trainer footprint without a separate framework or 16 GB Poisson spike. |
+
+### Why classic GitHub SfM/3DGS repos quieted down — Feed-Forward 3D Foundation Models
+
+Activity shifted away from classical per-scene SIFT/COLMAP + 30-minute optimization repos (`colmap`, `graphdeco-inria/gaussian-splatting`, `nerfstudio`) toward Hugging Face weight releases, closed spatial-intelligence stacks (World Labs Marble, Niantic Scaniverse / `.spz`), and **feed-forward 3D geometric foundation models** that regress poses, intrinsics, depth, and pointmaps from uncalibrated indoor frames in seconds:
+
+- **Pose & dense pointmap regression (COLMAP replacements):**
+  - **`facebookresearch/vggt` (VGGT)** and **`facebookresearch/fast3r` (Fast3R):** multi-view geometric transformers that infer camera intrinsics, extrinsics, depth maps, and dense 3D point clouds across tens to hundreds of unposed images in a single forward pass without sparse keypoint matching.
+  - **`naver/mast3r` / `rmurai0610/MASt3R-SLAM`** and **`CUT3R/CUT3R`:** dense pointmap regression and online recurrent 3D state estimation for streaming video over textureless indoor surfaces.
+  - **`ByteDance-Seed/Depth-Anything-3`:** extends monocular Depth-Anything-V2 into unified multi-view depth consistency, pose estimation, and feed-forward Gaussian prediction (`OpenRobotLab/AnySplat`, `cvg/depthsplat` follow a similar feed-forward Gaussian-init pattern).
+- **Multi-modal metric fusion (purpose-built for RGB + hardware priors):**
+  - **`facebookresearch/map-anything` (MapAnything):** universal feed-forward *metric* 3D model trained to ingest RGB images alongside **optional auxiliary geometric inputs** (known metric depth maps, external VIO/SLAM poses, or calibrated intrinsics) and output factored metric 3D scene geometry in one pass.
+
+### Strategic role of the 54×42 ToF + IMU rig in Phase 7
+
+Because a smartphone alone (VIO + monocular ML depth) already achieves visually clean splats, the `VL53L9CX` (54×42 zones) + `LSM6DSV16X` rig must **not** try to out-resolve a 4K camera on fine object edges. Conversely, monocular/multi-view neural depth systematically bows long walls and drifts in absolute metric scale. The division of labor is therefore:
+
+1. **ToF + IMU SLAM = true metric anchor & dark/featureless baseline** — locks absolute physical scale (mm/cm), global wall planes, and real-time coverage feedback regardless of lighting or paint texture.
+2. **Multi-view RGB + ML priors (`Depth-Anything-V2/V3`, `MapAnything`) = high-frequency detail** — supplies dense pixel-aligned edges and surface normals, anchored in metric scale by the ToF geometry (or fed jointly into `MapAnything` / scale-locked `2DGS`).
 
 ## Benchmark plan
 
@@ -71,9 +100,13 @@ are taken with RTAB-Map; plan A (RTAB-Map-only frames) is measured **before** pl
 - **The pivotal A/B (gate for everything downstream):** same footage, (i) COLMAP-only,
   (ii) ARCore/RTAB-Map-posed, (iii) posed + `depth_lambda` on. Frames registered/used,
   manifest stats, `splat_compare` geometry error.
-- **SuGaR gate:** its extracted mesh must beat the Detailed-SLAM TSDF mesh on
-  `splat_compare` geometric error against the ground-truth splat on the same room —
-  otherwise the rig already makes a better mesh and SuGaR's product is redundant.
+- **2DGS before SuGaR (#133):** before integrating SuGaR's external Poisson pipeline,
+  benchmark `gsplat`'s built-in `rasterization_2dgs` (+ normal-consistency / depth-distortion
+  regularization) on the same posed + depth-supervised substrate. SuGaR is entered only if
+  `2DGS` TSDF/mesh extraction fails to meet the CAD-mesh need *and* SuGaR beats both `2DGS`
+  and the Detailed-SLAM TSDF mesh on `splat_compare` geometric error against the
+  ground-truth splat on the same room — otherwise the rig or `2DGS` already makes a better
+  mesh and SuGaR's product is redundant.
 - **Needs operator:** every arm needs captures only the owner can record
   (`needs/capture`); the capture protocol rides the existing splat-quality §B guidance
   plus the capture-app spec.
