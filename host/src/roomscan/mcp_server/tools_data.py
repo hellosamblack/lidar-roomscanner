@@ -732,7 +732,8 @@ def slam_rerender(capture: str, voxel_size: float = 0.0, block_count: int = 0,
                   device: str = "", max_frames: int = 0, icp_mode: str = "",
                   out_mesh: str = "", out_traj: str = "", timeout_s: int = 1800,
                   icp_trace_start_s: float = -1.0,
-                  icp_trace_end_s: float = -1.0) -> dict:
+                  icp_trace_end_s: float = -1.0,
+                  close_loops: bool = False) -> dict:
     """Re-run SLAM over a recorded capture at a chosen resolution, offline.
 
     A live scan is only a preview: the capture stores raw ToF frames, not a map, so
@@ -765,6 +766,11 @@ def slam_rerender(capture: str, voxel_size: float = 0.0, block_count: int = 0,
     the barometer's per-frame noise straight into the pose, so ~35% of the reported
     path was vertical motion that never happened, and every "% of path" drift
     figure computed against it was flattered by the same factor (BUG-037).
+
+    `close_loops=True` also corrects drift: it matches places visited more than
+    once and rebuilds the map from the corrected path. See `loop_closure` in the
+    result; `matches_used: 0` means nothing changed. Its `start_end_gap_after_m` is
+    NOT a drift score, because a start/end match closes that gap by construction.
 
     To investigate a tracking failure, set BOTH `icp_trace_start_s` and
     `icp_trace_end_s` to a relative-time window. The chosen mode then includes
@@ -804,6 +810,8 @@ def slam_rerender(capture: str, voxel_size: float = 0.0, block_count: int = 0,
                             ("--out-traj", out_traj)):
             if value:
                 cmd += [flag, str(value)]
+        if close_loops:
+            cmd.append("--close-loops")
         if trace_start_set:
             cmd += ["--icp-trace", f"{icp_trace_start_s}:{icp_trace_end_s}"]
         try:

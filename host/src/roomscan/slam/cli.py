@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -269,6 +270,38 @@ def _run(frames, width, height, cfg, mode, device=None, imu_aux=None, trace_wind
     return mapper, timings, ts
 
 
+def _close_loops(frames, mapper, ts, cfg, device=None):
+    """Drift-correct a finished run. Returns (mesh, poses, report dict)."""
+    from .posegraph import close_loops
+    from .tsdf import TsdfMap
+    conf = None if frames[0][2] is None else np.stack([f[2] for f in frames])
+    before = np.stack(mapper.trajectory)
+    workers = max(1, (os.cpu_count() or 2) - 2)
+    r = close_loops(np.stack([f[0] for f in frames]), conf, before, ts, workers=workers)
+    used, _ = mapper._tsdf.block_usage()
+    grid = TsdfMap(voxel_size=cfg.voxel_size, weight_threshold=cfg.weight_threshold,
+                   block_count=cfg.block_count,
+                   device=device if device is not None else cfg.device)
+    for frame, lost, pose in zip(frames, mapper.lost_flags, r.poses):
+        if lost:                       # its pose is a frozen guess, as in the live path
+            continue
+        color = None if frame[1] is None else mapper._reflectance_color(frame[1])
+        grid.integrate(mapper._gate_confidence(frame[0], frame[2]), mapper._intr,
+                       np.linalg.inv(pose), color=color)
+    rep = {"revisits_compared": r.candidates, "matches_used": len(r.edges),
+           "largest_correction_m": float(np.linalg.norm(
+               (r.poses - before)[:, :3, 3], axis=1).max()),
+           "start_end_gap_before_m": float(np.linalg.norm(before[-1, :3, 3] - before[0, :3, 3])),
+           "start_end_gap_after_m": float(np.linalg.norm(r.poses[-1, :3, 3] - r.poses[0, :3, 3])),
+           "blocks_before": used, "blocks_after": grid.block_usage()[0]}
+    print(f"\n[slam] loop closure: {rep['matches_used']} of {rep['revisits_compared']} revisits "
+          f"used, largest correction {rep['largest_correction_m']:.2f} m, start-end gap "
+          f"{rep['start_end_gap_before_m']:.2f} -> {rep['start_end_gap_after_m']:.2f} m")
+    if not r.edges:
+        print("[slam] no revisit matched: the map is unchanged")
+    return grid.mesh(), list(r.poses), rep
+
+
 def _icp_trace_window(value: str) -> tuple[float, float]:
     try:
         start_s, end_s = (float(part) for part in value.split(":", 1))
@@ -338,6 +371,10 @@ def main(argv=None) -> int:
     ap.add_argument("--max-iter", type=int, default=None,
                     help="ICP iterations for this run. Values above the measured six-iteration "
                          "baseline must be ensemble-validated before Detailed SLAM adopts them.")
+    ap.add_argument("--close-loops", action="store_true",
+                    help="after tracking, match places the scanner visited more than once, spread "
+                         "the drift back along the path, and rebuild the map from the corrected "
+                         "poses (#110). Adds roughly 1-3 min.")
     args = ap.parse_args(argv)
 
     cfg = SlamConfig.load()
@@ -442,10 +479,14 @@ def main(argv=None) -> int:
     chosen = modes[0]
     mapper, _, _, ts = results[chosen]
     import open3d as o3d
+    if args.close_loops:
+        mesh, poses, report["loop_closure"] = _close_loops(frames, mapper, ts, cfg, args.device)
+    else:
+        mesh, poses = mapper.mesh(), mapper.trajectory
     # mesh() may live on a non-CPU compute device (--device); write_triangle_mesh
     # is host-side I/O -- .cpu() is a no-op when it's already on CPU.
-    o3d.t.io.write_triangle_mesh(args.out_mesh, mapper.mesh().cpu())
-    metrics.write_tum(args.out_traj, ts, mapper.trajectory)
+    o3d.t.io.write_triangle_mesh(args.out_mesh, mesh.cpu())
+    metrics.write_tum(args.out_traj, ts, poses)
     print(f"\n[slam] wrote {args.out_mesh} and {args.out_traj} (mode={chosen})")
 
     report["chosen_mode"] = chosen

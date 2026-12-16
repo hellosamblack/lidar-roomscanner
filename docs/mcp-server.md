@@ -282,7 +282,7 @@ ask constantly), `capture_analyze(path)`, `capture_magcheck(path, cal_path?, com
 `rtabmap_trajectory_compare(rtabmap_db, roomscan_tum, alignment_window_s?, final_window_s?, clock_step_s?)`,
 `profile_estimate(profile?, ranging_mode?, fps?, exposure_ms?, power_mode?, imu_env_rate_hz?, transport?)`,
 `profile_tuning(ranging_mode?, power_config?, resolution?, dss?, output_interface?, fps?, exposure_ms?, ambient_lux?)`,
-`slam_rerender(capture, voxel_size?, block_count?, device?, max_frames?, icp_trace_start_s?, icp_trace_end_s?)`,
+`slam_rerender(capture, voxel_size?, block_count?, device?, max_frames?, icp_trace_start_s?, icp_trace_end_s?, close_loops?)`,
 `slam_ensemble(capture, n?, device?, voxel_size?, block_count?, icp_mode?, max_frames?, apply_quat_phase?, quat_interp_mode?)`,
 `slam_stall_profile(capture, frames?, device?, decimate?, mode?, backend?, mesh_format?)`,
 `slam_icp_bench(capture?, what?, frames?, raycast_frames?, ensemble_n?, device?, ab_pairs?, ab_frames?, baseline_icp_device?, candidate_icp_device?)`,
@@ -531,6 +531,10 @@ cannot be meshed on this Open3D build; that is why the Detailed preset default m
 **Always read `map.saturated`** — a scan that ran near its configured capacity is exactly
 where map growth stalled and tracking collapsed (BUG-035). Past ~6 GiB of grid use
 `device="CPU:0"`, where system RAM rather than VRAM is the limit.
+
+`close_loops=True` (CLI `--close-loops`, #110) also corrects drift offline: it registers places visited
+more than once, spreads the disagreement back along the path, and rebuilds the map. Its
+`start_end_gap_after_m` is not a drift score, because a start/end match closes that gap by construction.
 
 **And read `tracking.died` before quoting `start_end_gap_m` as drift.** A lost frame
 freezes the pose and nothing relocalizes, so a dead run still reports a plausible gap that
