@@ -74,7 +74,7 @@ static void handle_error(void);
  * vl53l9's ENTDAA/dynamic-address assignment entirely. Rationale: the IKS4A1's sensors
  * are legacy-I2C only and can never answer ENTDAA (an I3C-only CCC), so the normal boot
  * path (rs_boot_bringup -> platform_assign_dynamic_address) exhausts its 5-attempt retry
- * and hangs in tud_disconnect()+while(1) before ever touching the IKS4A1's addresses --
+ * and resets the MCU before ever touching the IKS4A1's addresses --
  * see docs/iks4a1-stacking.md "Known conflict". This probe never calls that path at all.
  *
  * Uses the exact I2C-legacy private-transfer pattern vl53l9_platform.c's _i3c_read()
@@ -1154,6 +1154,30 @@ static int rs_wait_standby(vl53l9_device_t *p_dev, uint32_t timeout_ms) {
                                              * (ToF) and every IKS4A1 static address (0x1E/0x38/
                                              * 0x5C/0x5D/0x6A/0x6B) per docs/iks4a1-stacking.md */
 
+/* Boot bring-up record (#17). Lives in .noinit so it survives an MCU reset: read it over SWD
+ * after a failed boot (symbol g_boot_log; st-flash resets the board on attach, which is fine). */
+#define RS_BOOT_LOG_MAGIC (0x17B00701u)
+#define RS_BOOT_LOG_N     (32u)
+enum { RS_STEP_DAA = 1, RS_STEP_INIT, RS_STEP_CALIB, RS_STEP_PROFILE, RS_STEP_START, RS_STEP_OK };
+typedef struct {
+    uint32_t tick_ms;    /* HAL tick when the attempt ended */
+    int32_t  ret;        /* return code of the failing step */
+    uint32_t i3c_err;    /* hi3c1.ErrorCode at that point */
+    uint16_t last_part;  /* last PartID that answered ENTDAA */
+    uint8_t  step;       /* RS_STEP_* that failed, or RS_STEP_OK */
+    uint8_t  daa_passes; /* ENTDAA passes run */
+    uint8_t  seen;       /* bit0 ToF, bit1 LSM, bit2 other, over all passes */
+    uint8_t  boot;       /* g_boot_log.boots at the time */
+    uint8_t  bus;        /* SCL (bit0) / SDA (bit1) level before the attempt */
+    uint8_t  pad;
+} rs_boot_rec_t;
+typedef struct {
+    uint32_t magic, boots, count;
+    rs_boot_rec_t rec[RS_BOOT_LOG_N];
+} rs_boot_log_t;
+__attribute__((section(".noinit"), used)) volatile rs_boot_log_t g_boot_log;
+static rs_boot_rec_t g_boot_cur;
+
 static int rs_assign_dynamic_addresses(void) {
     HAL_StatusTypeDef status;
     uint64_t payload;
@@ -1170,31 +1194,36 @@ static int rs_assign_dynamic_addresses(void) {
         return -1;
     }
 
-    /* Multi-device ENTDAA is a race: with the IKS4A1 stacked, the always-on LSM6DSV16X can win
-     * arbitration and the HAL reports enumeration "complete" (HAL_OK) after the LSM alone --
-     * before the ToF (just released from its XSHUT reset) joins -- leaving the ToF unaddressed
-     * and boot dead (observed: "1 responder(s)", LSM only). It worked at session start only
-     * because the ToF happened to win the race. RSTDAA_THEN_ENTDAA resets EVERY dynamic address
-     * each pass, so we can safely re-run the whole enumeration until the ToF appears. The ToF is
-     * mandatory; the IKS4A1 is optional, so we gate on the ToF, not on a device count. */
+    /* The ToF and the always-on LSM6DSV16X compete for ENTDAA arbitration. The LSM has the lower
+     * PartID, so it wins, and the ToF then usually fails to join the same pass: enumeration
+     * "completes" with the LSM alone. So only the FIRST pass may send RSTDAA. Once the LSM holds a
+     * dynamic address it stays silent in later ENTDAAs and the ToF has no competitor. Repeating
+     * RSTDAA on every pass re-ran the same losing race each time and needed up to 29 of the 30
+     * passes a boot allowed; about 1 cold boot in 14 ran out and hung (#17). The ToF is mandatory,
+     * the IKS4A1 optional, so this gates on the ToF, not on a device count. */
     uint8_t tof_seen = 0;
     for (int attempt = 0; attempt < 6 && !tof_seen; attempt++) {
-        nb_configured = 0;
+        uint32_t option = (nb_configured == 0) ? I3C_RSTDAA_THEN_ENTDAA : I3C_ONLY_ENTDAA;
+        g_boot_cur.daa_passes++;
         do {
             payload = 0;
-            status = HAL_I3C_Ctrl_DynAddrAssign(&hi3c1, &payload, I3C_RSTDAA_THEN_ENTDAA, 5000);
+            status = HAL_I3C_Ctrl_DynAddrAssign(&hi3c1, &payload, option, 5000);
             if (status == HAL_BUSY) {
                 I3C_ENTDAAPayloadTypeDef pinfo = { 0 };
                 HAL_I3C_Get_ENTDAA_Payload_Info(&hi3c1, payload, &pinfo);
                 uint32_t bcr = __HAL_I3C_GET_BCR(payload);
 
+                g_boot_cur.last_part = (uint16_t)pinfo.PID.PartID;
                 uint8_t address;
                 if (pinfo.PID.PartID == TOF_PART_ID) {
                     address = VL53L9_DEFAULT_ADDRESS;
                     tof_seen = 1;
+                    g_boot_cur.seen |= 1u;
                 } else if (pinfo.PID.PartID == IKS4A1_LSM6DSV16X_PART_ID) {
                     address = IKS4A1_LSM6DSV16X_I3C_ADDR;
+                    g_boot_cur.seen |= 2u;
                 } else {
+                    g_boot_cur.seen |= 4u;
                     return -2; /* unrecognized device answered ENTDAA -- bail rather than guess */
                 }
 
@@ -1212,12 +1241,20 @@ static int rs_assign_dynamic_addresses(void) {
             }
         } while (status == HAL_BUSY);
 
-        if (status != HAL_OK) {
-            return -3;
-        }
         if (!tof_seen) {
-            HAL_Delay(20); /* give the ToF a beat to (re)join, then RSTDAA + re-enumerate */
+            /* A pass nobody answers may end in an error (broadcast NACK); re-init the controller
+             * so the next pass starts clean, and give the ToF a beat to come up. */
+            if (status != HAL_OK && HAL_I3C_Init(&hi3c1) != HAL_OK) {
+                return -1;
+            }
+            HAL_Delay(20);
         }
+    }
+    if (nb_configured == 0) {
+        return -3; /* nothing on the bus at all */
+    }
+    if (tof_seen && status != HAL_OK) {
+        return -3;
     }
 
     /* If the ToF never answered (genuinely absent, e.g. board removed for LSM-only bring-up), we
@@ -1404,9 +1441,8 @@ static int rs_recover(void) {
  * (autonomous sync included) -> start -- the full sequence vl53l9_app() used to run
  * inline exactly once, with no error recovery on any step. Its call site in
  * vl53l9_app() wraps this in the SAME bounded-retry shape as rs_recover() (5 attempts,
- * 100/200/400/800/1600 ms backoff), which is what converts the historical ~1-in-5
- * first-power-up failure into a self-healing delay instead of an immediate
- * handle_error() hang.
+ * 100/200/400/800/1600 ms backoff) and resets the MCU if they all fail (#17),
+ * so a failed bring-up never ends in a hang.
  *
  * Deliberately NOT rs_sensor_reinit(): that function's post-start tail also clears
  * stale platform events -- correct for REINIT/recovery, where the caller is about to
@@ -1425,6 +1461,7 @@ static int rs_recover(void) {
 static int rs_boot_bringup(vl53l9_device_t *p_dev, uint8_t *out_calib_data,
                            const rs_ranging_profile_t *profile) {
     platform_power_reset(CONF_DEVICE_ID);
+    g_boot_cur.step = RS_STEP_DAA;
     if (p_dev->bus_type & PLATFORM_BUS_I3C) {
         int daa_ret = rs_assign_dynamic_addresses();
         if (daa_ret) {
@@ -1432,22 +1469,44 @@ static int rs_boot_bringup(vl53l9_device_t *p_dev, uint8_t *out_calib_data,
         }
     }
 
+    g_boot_cur.step = RS_STEP_INIT;
     int ret = vl53l9_init(p_dev);
     if (ret) {
         return ret;
     }
 
+    g_boot_cur.step = RS_STEP_CALIB;
     ret = vl53l9_get_calib_data(p_dev, out_calib_data);
     if (ret) {
         return ret;
     }
 
+    g_boot_cur.step = RS_STEP_PROFILE;
     ret = rs_ranging_write_profile(p_dev, profile);
     if (ret) {
         return ret;
     }
 
+    g_boot_cur.step = RS_STEP_START;
     return vl53l9_start(p_dev);
+}
+
+static int rs_boot_attempt(vl53l9_device_t *p_dev) {
+    memset(&g_boot_cur, 0, sizeof g_boot_cur);
+    g_boot_cur.boot = (uint8_t)g_boot_log.boots;
+    g_boot_cur.bus = (uint8_t)((GPIOB->IDR >> 8) & 3u); /* PB8 SCL, PB9 SDA */
+    int ret = rs_boot_bringup(p_dev, calib_data, &g_active_profile);
+    g_boot_cur.ret = ret;
+    g_boot_cur.i3c_err = hi3c1.ErrorCode;
+    g_boot_cur.tick_ms = HAL_GetTick();
+    if (ret == 0) {
+        g_boot_cur.step = RS_STEP_OK;
+    }
+    if (g_boot_log.count < RS_BOOT_LOG_N) {
+        g_boot_log.rec[g_boot_log.count] = g_boot_cur;
+        g_boot_log.count++;
+    }
+    return ret;
 }
 
 /* ACK sender: builds the 12-byte (cmd, result, applied) payload and sends an RS_FRAME_ACK
@@ -2419,15 +2478,19 @@ void vl53l9_app() {
     /* Boot bring-up: reset -> I3C address -> init -> calib -> profile-apply. Raw-only
      * builds also fold sync-mode + start in here (via rs_boot_bringup(), see its
      * comment) and wrap the whole sequence in the same bounded retry as mid-stream
-     * recovery (rs_recover()) -- this is what converts the historical ~1-in-5 boot hang
-     * (Task 8/prior reports) into a self-healing delay. On-board-transform builds keep
+     * recovery (rs_recover()); if every attempt fails the MCU resets (#17). On-board-transform builds keep
      * the original unretried inline sequence verbatim (sync-mode + start stay at their
      * original position, further down) -- golden-path stability, per the brief. */
 #if !CONF_TRANSFORM_ONBOARD
     {
         int boot_ret = -1;
+        if (g_boot_log.magic != RS_BOOT_LOG_MAGIC) { /* SRAM is random after a power-up */
+            memset((void *)&g_boot_log, 0, sizeof g_boot_log);
+            g_boot_log.magic = RS_BOOT_LOG_MAGIC;
+        }
+        g_boot_log.boots++;
         for (int attempt = 1; attempt <= 5; attempt++) {
-            boot_ret = rs_boot_bringup(p_dev, calib_data, &g_active_profile);
+            boot_ret = rs_boot_attempt(p_dev);
             if (boot_ret == 0) {
                 break;
             }
@@ -2445,12 +2508,10 @@ void vl53l9_app() {
                                                 * the sensor again) */
         }
         if (boot_ret) {
-            /* 5 attempts exhausted: the sensor will not come up at all. Last resort,
-             * matching the legacy immediate-hang contract -- there is no acquisition
-             * loop yet to resume. */
-            tud_disconnect();
-            while (1)
-                ;
+            /* 5 attempts exhausted, and there is no acquisition loop yet to resume. Start over
+             * with a full MCU reset rather than spinning: a spin leaves the board dead on the
+             * network until someone replugs it (#17). g_boot_log survives the reset. */
+            NVIC_SystemReset();
         }
         /* LSM6DSV16X (IKS4A1 HUB1) is at 0x50 now -- bring up SFLP/sensor-hub. Optional:
          * a failure just means no IMU/env streams; the ToF stream is never blocked. */

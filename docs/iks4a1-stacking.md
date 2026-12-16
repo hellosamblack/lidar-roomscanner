@@ -55,6 +55,11 @@ changing *which* IKS4A1 sensor is actually on the shared bus:
   gaps**, **28.24 fps interval / 28.13 fps wall-clock** (at/above the ~27.76 fps Phase 2.5 baseline),
   CALIB cadence exactly 64, 0 EVENT frames. The known connect-time transient (see Phase 2 in
   `ROADMAP.md`) was present — 0 CRC, characterized-cosmetic.
+- **Cold-boot race, fixed 2026-12-16 (#17):** every enumeration pass used to send RSTDAA first, which
+  un-assigned the LSM and re-ran an arbitration the ToF usually lost; boots needed up to 29 of 30 passes
+  and 4 of 55 cold boots failed. Now RSTDAA is sent only until the first device has an address, and later
+  passes are plain ENTDAA, so the LSM stays assigned and the ToF answers next. 80/80 cold boots then came
+  up on the first attempt, in 1-2 passes. **Never reset addresses between passes.**
 - **Trade-off, stated explicitly:** HUB1-only routing **disconnects the environmental sensors**
   (LPS22DF baro, LIS2MDL mag, STTS22H temp, SHT40 humidity) from the shared bus. Reading them now
   requires the LSM6DSV16X's own I2C sensor-hub (mode 2) feature — a separate, not-yet-implemented

@@ -176,10 +176,11 @@ Two ways to send COMMAND frames to a live board without recompiling firmware:
 ## Boot-hang behavior (do not hand-roll an external retry loop)
 
 Firmware **self-heals boot hangs internally**: `vl53l9_app()`'s bring-up now runs inside a bounded
-5-attempt retry (100/200/400/800/1600 ms backoff) before falling back to the terminal spin, and a
+5-attempt retry (100/200/400/800/1600 ms backoff) before resetting the MCU and starting over (#17), and a
 mid-stream fault triggers the same bounded recovery via `handle_error()` → `rs_recover()` (EVENT
-`SENSOR_INIT_FAIL`/`SENSOR_ERROR_STATUS`/etc. emitted per attempt). Verified 10/10 on a cold-boot soak
-(Phase 3 Task 5). The old "external ~1-in-5 reset-and-retry by hand" workaround is **obsolete** — don't
+`SENSOR_INIT_FAIL`/`SENSOR_ERROR_STATUS`/etc. emitted per attempt). Verified 80/80
+cold boots on the first attempt (2026-12-16, #17). `g_boot_log` (`.noinit`, survives an MCU reset) keeps
+the first 32 bring-up attempts since power-up for reading over SWD. The old "external ~1-in-5 reset-and-retry by hand" workaround is **obsolete** — don't
 reintroduce it. `capture.py --boot-timeout`/`--max-boot-retries` still exist as belt-and-braces (a
 physical reset that genuinely wedges the board is not the same failure this internal retry targets),
 not because the firmware needs external help under normal operation.

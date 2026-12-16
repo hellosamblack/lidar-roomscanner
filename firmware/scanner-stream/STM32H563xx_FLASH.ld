@@ -213,6 +213,13 @@ SECTIONS
   PROVIDE( __bss_size = __bss_end - __bss_start );
 
 
+  /* Survives an MCU reset: startup zeroes only _sbss.._ebss (boot log, #17) */
+  .noinit (NOLOAD) : ALIGN(4)
+  {
+    KEEP(*(.noinit))
+    . = ALIGN(4);
+  } >RAM
+
   /* User_heap_stack section, used to check that there is enough "RAM" Ram  type memory left */
   ._user_heap_stack (NOLOAD) :
   {

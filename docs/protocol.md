@@ -196,8 +196,8 @@ re-init attempts (100/200/400/800/1600 ms backoff), emitting `SENSOR_INIT_FAIL` 
 disconnecting. On successful recovery the device retransmits a CALIB frame (calibration
 is re-read during re-init and may have changed across the physical reset) before RAW
 streaming resumes; its `seq` carries the last captured frame's counter (like EVENT
-frames — the next RAW's restarted counter is unknowable at send time). The same bounded-retry shape wraps the pre-loop boot sequence, turning
-the historical ~1-in-5 first-power-up failure into a self-healing delay; boot-time
+frames — the next RAW's restarted counter is unknowable at send time). The same bounded-retry shape wraps the pre-loop boot sequence,
+except that when its 5 attempts are exhausted the MCU resets itself and starts over (#17); boot-time
 `SENSOR_INIT_FAIL` events are emitted but drop silently (no host is attached yet at that
 point in boot). `TRIGGER_TIMEOUT`/`DMA_TIMEOUT` are emitted at their respective retry
 exhaustion points immediately before `handle_error()` runs. On-board-transform builds
