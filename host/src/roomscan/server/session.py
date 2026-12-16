@@ -112,6 +112,8 @@ from ..slam.detailed import (
     rename_sidecar as detailed_rename_sidecar,
 )
 from ..slam.meshprep import MeshPrep
+from ..slam.viewmesh import (DEFAULT_BYTE_CEILING as VIEW_BYTE_CEILING,
+                             DEFAULT_VERTEX_BUDGET as VIEW_VERTEX_BUDGET, ViewMeshJob)
 from ..slam.metrics import write_tum
 from ..slam.frames import baro_height_m
 from ..slam.showcase import PostProcessWorker
@@ -3541,6 +3543,23 @@ def _last_tum_pose(path: Path) -> np.ndarray | None:
     return pose
 
 
+class _PlyRef:
+    """A saved Detailed mesh that is NOT loaded into this process: the view-mesh
+    child reads it from `path` (#190). Used as the identity token that
+    `DetailedRunner._last_mesh` de-dupes on, exactly as a live mesh object is."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+
+def _stat_sig(path: Path):
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 class DetailedRunner:
     """Server-owned offline reconstruction job for one immutable capture.
 
@@ -3577,6 +3596,17 @@ class DetailedRunner:
         # build's "Completed in" grew forever (a 3.5-minute build was reporting
         # 81:01 an hour later).
         self._elapsed_at_done = None
+        # #190: the delivered view mesh is simplified and built in a spawned
+        # child (slam/viewmesh.py); the full-resolution `.ply` sidecar is only
+        # ever READ there. Each record is keyed to a mesh identity so a new
+        # build/load invalidates it without `start()` having to know about it.
+        self._view_job = None            # (key, ViewMeshJob) while one is in flight
+        self._view_error = None          # (key, message)
+        self._mesh_view = None           # (packed bytes object, info dict, key)
+        self._sidecar_fresh = False      # this build wrote a NEW sidecar
+        self.view_vertex_budget = VIEW_VERTEX_BUDGET
+        self.view_byte_ceiling = VIEW_BYTE_CEILING
+        self._view_job_factory = ViewMeshJob
         self.preset = DetailedSlamPreset.load()
 
     def start(self, capture, *, force: bool = False) -> dict:
@@ -3655,15 +3685,15 @@ class DetailedRunner:
     load_cached = begin_load_cached
 
     def _load_cached_worker(self, capture: Path, paths: dict) -> None:
-        """Read a sidecar and prepare it off the websocket/event-loop path."""
-        prep = None
+        """Locate a saved sidecar off the websocket/event-loop path.
+
+        The mesh itself is NOT read here any more (#190): a 265 MB `.ply` parsed
+        into this process was 3.5 M vertices of GIL-holding Open3D work followed
+        by a 180 MB packet. `poll()` hands the path to the view-mesh child."""
         try:
-            import open3d as o3d
-            mesh = o3d.t.io.read_triangle_mesh(str(paths["ply"]))
             pose = _last_tum_pose(paths["tum"])
-            prep = MeshPrep(vertex_budget=150000, fps_budget_ms=8.0,
-                            packer=pack_mesh)
-            prep.start()
+            if not paths["ply"].is_file():
+                raise FileNotFoundError(paths["ply"].name)
         except Exception as exc:
             with self._lock:
                 if self._loading_capture == capture:
@@ -3673,17 +3703,72 @@ class DetailedRunner:
             self._bus.publish(f"[detailed] failed to load {capture.name}: {exc}")
             return
         with self._lock:
-            if self._loading_capture != capture:
-                stale = True
-            else:
-                stale = False
-                self._meshprep, self._cached_mesh = prep, mesh
+            if self._loading_capture == capture:
+                self._cached_mesh = _PlyRef(paths["ply"])
                 self._cached_pose = pose
                 self._loading_capture = None
                 self._loading_started_at = None
                 self._load_error = None
-        if stale:
-            prep.stop()
+
+    # ---- bounded view mesh, built out of process (#190) ---------------------
+    def _offer_view(self, key, ply: Path, wall_mode: str) -> None:
+        """Start the child for `ply`; `key` is the mesh identity it answers."""
+        self._mesh_seq += 1
+        job = self._view_job_factory(
+            ply, wall_mode=wall_mode, mesh_seq=self._mesh_seq,
+            vertex_budget=self.view_vertex_budget,
+            byte_ceiling=self.view_byte_ceiling)
+        job.start()
+        self._view_job = (key, job)
+        self._view_error = None
+
+    def _view_owns(self, mesh) -> bool:
+        """True once the child owns `mesh`'s view bytes (in flight, delivered or
+        failed), so no in-process packet may overwrite the retained result."""
+        for rec in (self._view_job, self._view_error):
+            if rec is not None and rec[0] is mesh:
+                return True
+        mv = self._mesh_view
+        return mv is not None and mv[2] is mesh
+
+    def _view_pending(self) -> bool:
+        pending = self._view_job
+        return pending is not None and pending[0] is self._last_mesh and not pending[1].done
+
+    def _collect_view(self) -> None:
+        """Adopt a finished child's bytes, or its failure. Never silent."""
+        pending = self._view_job
+        if pending is None or not pending[1].done:
+            return
+        key, job = pending
+        self._view_job = None
+        if key is not self._last_mesh:
+            return                       # superseded by a newer build/load
+        if job.data is not None:
+            self._retain(job.data)
+            self._mesh_view = (job.data, job.info, key)
+            info = job.info or {}
+            self._bus.publish(
+                f"[detailed] view mesh {info.get('view_vertices')}/"
+                f"{info.get('source_vertices')} vertices, "
+                f"{(info.get('bytes') or 0) / 1e6:.1f} MB in {info.get('total_s')} s "
+                "(full-resolution sidecar unchanged)")
+        else:
+            self._view_error = (key, job.error or "view-mesh build failed")
+            self._bus.publish(f"[detailed] {self._view_error[1]}")
+
+    def _annotate_view(self, state: dict) -> dict:
+        """Say in the status that the delivered mesh is simplified (`view`), or
+        that preparing it failed -- as a `failed` phase the UI already renders
+        with its `reason`, rather than a blank viewport."""
+        mv = self._mesh_view
+        if mv is not None and mv[0] is self._mesh_bytes:
+            state["view"] = dict(mv[1])
+        err = self._view_error
+        if err is not None and err[0] is self._last_mesh:
+            state.update({"phase": "failed", "done": True, "reason": err[1],
+                          "view_error": err[1]})
+        return state
 
     def status(self) -> dict | None:
         with self._lock:
@@ -3783,36 +3868,63 @@ class DetailedRunner:
                 self._cached_mesh, self._loading_capture)
         if loading_capture is not None:
             return self.status(), None
-        if prep is None or capture is None:
+        if capture is None or (prep is None and not isinstance(cached_mesh, _PlyRef)):
             return self.status(), None
         if worker is None and cached_mesh is not None:
-            if cached_mesh is not self._last_mesh:
+            if isinstance(cached_mesh, _PlyRef) and cached_mesh is not self._last_mesh:
+                self._last_mesh = cached_mesh
+                self._offer_view(cached_mesh, cached_mesh.path, wall_mode)
+            elif cached_mesh is not self._last_mesh:
                 self._mesh_seq += 1
                 prep.submit(cached_mesh, mesh_seq=self._mesh_seq, glow_origin=None, wall_mode=wall_mode)
                 self._last_mesh = cached_mesh
-            self._retain(_packed_or_pack(prep.latest()))
+            self._collect_view()
+            if prep is not None and not self._view_owns(cached_mesh):
+                self._retain(_packed_or_pack(prep.latest()))
             state = {"type": "detailed", "capture": capture.name, "phase": "cached", "done": True,
                      "mesh_seq": self._mesh_seq}
+            if self._view_pending():
+                # Same banner as a saved-mesh load: the child is reading it.
+                state.update({"phase": "loading_cached", "done": False, "processed": 0,
+                              "total": 0, "fraction": 0.0, "stats": None,
+                              "elapsed_s": 0.0, "eta_s": None,
+                              "mesh_every": self.preset.mesh_every})
             if cached_pose is not None:
                 state["pose"] = [round(float(v), 5) for v in cached_pose.reshape(-1)]
-            return state, self._mesh_bytes
+            return self._annotate_view(state), self._mesh_bytes
         progress = worker.latest()
         if progress is None:
             return self.status(), None
-        if progress.mesh is not None and progress.mesh is not self._last_mesh:
+        if progress.done and not self._committed:
+            ply = sidecar_paths(capture, self.results_dir)["ply"]
+            before = _stat_sig(ply)
+            self._commit(capture, worker, progress)
+            self._committed = True
+            self._sidecar_fresh = _stat_sig(ply) not in (None, before)
+        owned = self._view_owns(progress.mesh)
+        if (progress.done and self._committed and self._sidecar_fresh
+                and progress.mesh is not None and not owned):
+            # The finished mesh is the multi-million-vertex one: the child reads
+            # the sidecar just written instead of this process preparing it.
+            self._last_mesh = progress.mesh
+            self._offer_view(progress.mesh, sidecar_paths(capture, self.results_dir)["ply"],
+                             wall_mode)
+        elif (not owned and progress.mesh is not None
+                and progress.mesh is not self._last_mesh):
             self._mesh_seq += 1
             prep.submit(progress.mesh, mesh_seq=self._mesh_seq, glow_origin=None, wall_mode=wall_mode)
             self._last_mesh = progress.mesh
-        self._retain(_packed_or_pack(prep.latest()))
+        self._collect_view()
+        if not self._view_owns(progress.mesh):
+            self._retain(_packed_or_pack(prep.latest()))
         state = self.status() or {}
         state.update({"type": "detailed", "mesh_seq": self._mesh_seq})
-        if progress.done and not self._committed:
-            self._commit(capture, worker, progress)
-            self._committed = True
+        self._annotate_view(state)
         # Retire only once the mesh is actually packed, so the completion banner
         # stays up for the whole extract-and-pack tail rather than vanishing the
         # instant the sidecar lands.
-        if self._committed and self._mesh_bytes is not None:
+        if (self._committed and not self._view_pending()
+                and (self._mesh_bytes is not None or self._view_error is not None)):
             self._retire(worker, progress)
         return state, self._mesh_bytes
 
