@@ -255,7 +255,12 @@ static void sflp_word_to_quat(const uint8_t data[6], float quat_wxyz[4]) {
 }
 
 #if RS_LSM_ENABLE_SHUB
-/* Sensor-hub slave map (7-bit addresses; the driver adds the R/W bit):
+/* lsm6dsv16x-pid v7.0.0 takes slave addresses in 8-bit form (7-bit << 1) and shifts them back
+ * down itself; older drops took the bare 7-bit address. Passing 7-bit to v7 builds and inits
+ * cleanly but addresses the wrong slaves, so every env read NACKs. (#229) */
+#define SHUB_ADDR8(addr7) ((uint8_t)((addr7) << 1))
+
+/* Sensor-hub slave map (7-bit addresses; converted with SHUB_ADDR8 at the driver calls):
  *   slot 0 = LPS22DF baro  (0x5D): PRESS_OUT_XL 0x28, 3 bytes, hPa=raw/4096 (SA0=1 on this IKS4A1; 0x5C NACKs)
  *   slot 1 = LIS2MDL mag   (0x1E): OUTX_L_REG   0x68, 6 bytes, gauss=raw*1.5e-3
  *   slot 2 = STTS22H temp  (0x38): TEMP_L_OUT   0x06, 2 bytes, C=raw*0.01 */
@@ -320,7 +325,7 @@ static int rs_lsm_shub_init(void) {
     lsm6dsv16x_set_sh_write_mode(&g_ctx, LSM6DSV16X_ONLY_FIRST_CYCLE);
     lsm6dsv16x_set_sh_syncro_mode(&g_ctx, LSM6DSV16X_SH_TRG_XL_GY_DRDY);
     for (int i = 0; i < (int)(sizeof inits / sizeof inits[0]); i++) {
-        lsm6dsv16x_sh_cfg_write_t w = { inits[i].addr, inits[i].reg, inits[i].val };
+        lsm6dsv16x_sh_cfg_write_t w = { SHUB_ADDR8(inits[i].addr), inits[i].reg, inits[i].val };
         if (lsm6dsv16x_sh_cfg_write(&g_ctx, &w) != 0) {
             return -1;
         }
@@ -332,9 +337,9 @@ static int rs_lsm_shub_init(void) {
     }
 
     /* Configure the three read slaves. */
-    lsm6dsv16x_sh_cfg_read_t r0 = { 0x5D, 0x28, 3 };
-    lsm6dsv16x_sh_cfg_read_t r1 = { 0x1E, 0x68, 6 };
-    lsm6dsv16x_sh_cfg_read_t r2 = { 0x38, 0x06, 2 };
+    lsm6dsv16x_sh_cfg_read_t r0 = { SHUB_ADDR8(0x5D), 0x28, 3 };
+    lsm6dsv16x_sh_cfg_read_t r1 = { SHUB_ADDR8(0x1E), 0x68, 6 };
+    lsm6dsv16x_sh_cfg_read_t r2 = { SHUB_ADDR8(0x38), 0x06, 2 };
     if (lsm6dsv16x_sh_slv_cfg_read(&g_ctx, 0, &r0) != 0 ||
         lsm6dsv16x_sh_slv_cfg_read(&g_ctx, 1, &r1) != 0 ||
         lsm6dsv16x_sh_slv_cfg_read(&g_ctx, 2, &r2) != 0) {
@@ -355,7 +360,7 @@ static int rs_lsm_shub_init(void) {
 
     /* DIAG: MASTER_CONFIG + SLV0_ADD (SHUB bank) -- confirm enable + slave-cfg latched.
      * MASTER_CONFIG: MASTER_ON=bit2, AUX_SENS_ON=bits1:0, WRITE_ONCE=bit6, START_CONFIG=bit5.
-     * SLV0_ADD: 7-bit addr in bits7:1, rw_0 in bit0 (expect 0x5C<<1 | 1 = 0xB9 for LPS22DF read). */
+     * SLV0_ADD: 7-bit addr in bits7:1, rw_0 in bit0 (expect 0x5D<<1 | 1 = 0xBB for LPS22DF read). */
     lsm6dsv16x_set_mem_bank(&g_ctx, LSM6DSV16X_SENSOR_HUB_MEM_BANK);
     lsm6dsv16x_read_reg(&g_ctx, LSM6DSV16X_MASTER_CONFIG, &g_lsm_master_config, 1);
     lsm6dsv16x_read_reg(&g_ctx, LSM6DSV16X_SLV0_ADD, &g_lsm_slv0_add, 1);

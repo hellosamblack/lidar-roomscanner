@@ -34,7 +34,7 @@ typedef struct {
 /* One verbatim LSM6DSV16X FIFO word, laid out exactly as stream 11 (RS_STREAM_IMU_RAW)
  * puts it on the wire — see docs/protocol.md. `tag` is the FIFO_DATA_OUT_TAG *register*
  * byte, reconstructed as (tag_sensor << 3) | (tag_cnt << 1): the ST driver's
- * lsm6dsv16x_fifo_out_raw_get() decodes the register into a bitfield and drops bit0
+ * lsm6dsv16x_get_fifo_out_raw() decodes the register into a bitfield and drops bit0
  * (not_used0), so bit0 is always 0 here. `data` is the 6 payload bytes untouched
  * (little-endian, sensor encoding). sizeof == RS_IMU_RAW_REC_SIZE (8), no padding, so an
  * array of these is memcpy-free wire payload. */
