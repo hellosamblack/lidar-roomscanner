@@ -2244,6 +2244,60 @@ async def _init_ranging_state(state) -> None:
     await _bc()._broadcast_ranging(state)
 
 
+RANGING_WATCH_INTERVAL_S = 5.0
+RANGING_WATCH_MAX_INTERVAL_S = 60.0
+
+
+def _device_restarts(state) -> int:
+    metrics = getattr(state, "metrics", None)
+    return metrics.device_restarts() if metrics is not None else 0
+
+
+async def _ranging_watch_once(state, seen_restarts: int) -> tuple[int, bool]:
+    """Re-read the device's config if it was never read, or the device has
+    rebooted since `seen_restarts` (#233). Returns the restart count now
+    accounted for, and False only when a read was attempted and failed."""
+    rs: RangingState = state.ranging_state
+    ie: ImuEnvRateState = state.imu_env_state
+    ctrl = getattr(state, "controller", None)
+    if getattr(state, "client", None) is None or getattr(ctrl, "mode", None) != "live":
+        return seen_restarts, True
+    # Sampled before the read: a reboot during it must still trigger another.
+    restarts = _device_restarts(state)
+    if rs.initialized and ie.initialized and restarts == seen_restarts:
+        return seen_restarts, True
+    # No frames means nobody to ask; a pending command will read back itself.
+    if rs.pending or ie.pending or not _scanner_fps(state):
+        return seen_restarts, True
+    await _refresh_ranging_state(state)
+    if rs.error is None:
+        await _refresh_imu_env_state(state)
+    await _bc()._broadcast_ranging(state)
+    ok = rs.error is None and ie.error is None
+    return (restarts if ok else seen_restarts), ok
+
+
+async def _ranging_watch_loop(state) -> None:
+    """Background task: `_init_ranging_state` only tries for the first seconds
+    after launch, so a board that was off then (or rebooted later) would show a
+    missing or stale config for the life of the server (#233)."""
+    seen = _device_restarts(state)
+    interval = RANGING_WATCH_INTERVAL_S
+    while True:
+        await asyncio.sleep(interval)
+        init = getattr(state, "ranging_init_task", None)
+        if init is not None and not init.done():
+            continue
+        try:
+            seen, ok = await _ranging_watch_once(state, seen)
+        except Exception as exc:
+            log.warning("ranging watch tick failed: %r", exc)
+            ok = False
+        # Back off: firmware without cmd 12 refuses it every time.
+        interval = (RANGING_WATCH_INTERVAL_S if ok
+                    else min(interval * 2, RANGING_WATCH_MAX_INTERVAL_S))
+
+
 async def _set_profile(state, profile_id: int) -> None:
     """Inbound `set_profile`. Presets are HOST-COMPOSED (2026-08-05): resolve the id to
     its `profiles.PRESETS` entry and apply it as ONE `SET_MANUAL_PARAMS` (cmd 9) plus

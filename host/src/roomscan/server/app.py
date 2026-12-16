@@ -19,6 +19,7 @@ from .session import (
     _comm_probe_loop,
     _idle_reconcile_loop,
     _init_ranging_state,
+    _ranging_watch_loop,
     build_camera_client,
 )
 from .mdns import register_mdns, unregister_mdns
@@ -85,6 +86,7 @@ async def _lifespan(app: FastAPI):
         # default. One-shot; runs concurrently with the broadcaster so server
         # startup isn't gated on the device's ACK latency.
         app.state.ranging_init_task = asyncio.create_task(_init_ranging_state(app.state))
+        app.state.ranging_watch_task = asyncio.create_task(_ranging_watch_loop(app.state))
         # Top-bar comm indicator (owner ask, 2026-08-05): a slow, independent
         # probe loop -- decoupled from the frame broadcaster so a ping stall can
         # never touch the stream, and vice versa.
@@ -123,6 +125,9 @@ async def _lifespan(app: FastAPI):
     ranging_task = getattr(app.state, "ranging_init_task", None)
     if ranging_task is not None:
         ranging_task.cancel()
+    ranging_watch_task = getattr(app.state, "ranging_watch_task", None)
+    if ranging_watch_task is not None:
+        ranging_watch_task.cancel()
     comm_task = getattr(app.state, "comm_probe_task", None)
     if comm_task is not None:
         comm_task.cancel()

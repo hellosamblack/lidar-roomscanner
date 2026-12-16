@@ -202,6 +202,10 @@ class MetricsSnapshot:
     browser_fps: float = 0.0
 
 
+#: A backwards step larger than this is a device reboot, not UDP reordering.
+RESTART_BACKSTEP_US = 1_000_000
+
+
 class MetricsRegistry:
     """One RateMeter per stream_id seen + a rendered-frame counter. Fed from the
     reader thread (``record``/``tick_render``); the UI thread reads ``snapshot``.
@@ -214,6 +218,10 @@ class MetricsRegistry:
         self.sampler = sampler
         self._lock = threading.Lock()
         self._meters: dict[int, RateMeter] = {}
+        # Last device timestamp per stream, and how often one has jumped back:
+        # the device clock starts from zero at boot, so a jump is a reboot (#233).
+        self._last_t_us: dict[int, int] = {}
+        self._device_restarts = 0
         self._render_ticks: deque[float] = deque()
         self._transform_ticks: deque[float] = deque()
         self._browser_ticks: deque[float] = deque()
@@ -231,6 +239,7 @@ class MetricsRegistry:
         fields."""
         with self._lock:
             self._meters.clear()
+            self._last_t_us.clear()   # a new source's clock is not a reboot
             self._render_ticks.clear()
             self._transform_ticks.clear()
             self._browser_ticks.clear()
@@ -246,7 +255,17 @@ class MetricsRegistry:
             if m is None:
                 m = RateMeter(self.window_s)
                 self._meters[sid] = m
+            last = self._last_t_us.get(sid, 0)
+            if 0 < header.t_us < last - RESTART_BACKSTEP_US:
+                self._device_restarts += 1
+            self._last_t_us[sid] = header.t_us
         m.record(header.t_us, now, nbytes)
+
+    def device_restarts(self) -> int:
+        """Times a stream's device clock has jumped back. One reboot counts once
+        per stream, and a replay seek counts too: compare values, not magnitude."""
+        with self._lock:
+            return self._device_restarts
 
     def tick_render(self, now: float) -> None:
         with self._lock:

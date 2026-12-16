@@ -6867,6 +6867,66 @@ def test_init_ranging_state_is_a_noop_in_replay_launch():
     assert sent == []   # nothing broadcast -- there was nothing to report
 
 
+# --- _ranging_watch_once: late start and device reboot (#233) -------------
+
+def _watch_state(monkeypatch, *, mode="live"):
+    client = _FakeRangingClient()
+    state, sent, capture = _ranging_state(client=client, ctrl=_FakeRangingCtrl(mode=mode))
+    monkeypatch.setattr(web, "_broadcast_text", capture)
+    state.metrics = MetricsRegistry()
+
+    def stream(*t_us):
+        for i, t in enumerate(t_us):
+            state.metrics.record(
+                FrameHeader(int(FrameType.DATA), int(StreamId.RAW_3DMD), 0, i, t, 54, 42, 100),
+                100, time.monotonic() - 0.1 + i * 0.03)
+
+    def tick(seen=0):
+        return asyncio.run(web._ranging_watch_once(state, seen))
+    return state, client, sent, stream, tick
+
+
+def test_ranging_watch_reads_once_the_device_streams_then_stops(monkeypatch):
+    state, client, sent, stream, tick = _watch_state(monkeypatch)
+    assert tick() == (0, True)
+    assert client.calls == []            # nothing streaming: nobody to ask
+    stream(5_000_000, 5_033_000)
+    assert tick() == (0, True)
+    assert state.ranging_state.initialized and state.imu_env_state.initialized
+    assert sent[-1]["initialized"] is True
+    n = len(client.calls)
+    assert tick() == (0, True)
+    assert len(client.calls) == n        # settled: no polling
+
+
+def test_ranging_watch_rereads_after_a_device_reboot(monkeypatch):
+    state, client, sent, stream, tick = _watch_state(monkeypatch)
+    stream(90_000_000, 90_033_000)
+    tick()
+    hfr = _profiles.PRESETS[_profiles.ProfileId.HIGH_FRAMERATE]
+    client.ranging_config_result = (web.ResultCode.OK, _ack_for(hfr))
+    stream(90_066_000, 90_050_000)       # reordered packet, not a reboot
+    assert tick() == (0, True)
+    assert state.ranging_state.applied_fps != hfr.fps
+    stream(300_000, 333_000)
+    client.raise_on = "get_ranging_config"
+    assert tick() == (0, False)          # failed read: the reboot stays unhandled
+    client.raise_on = None
+    assert tick() == (1, True)
+    assert state.ranging_state.applied_fps == hfr.fps
+
+
+@pytest.mark.parametrize("why", ["replay", "ranging pending", "imu pending"])
+def test_ranging_watch_sends_nothing_when_it_must_not(monkeypatch, why):
+    state, client, sent, stream, tick = _watch_state(
+        monkeypatch, mode="replay" if why == "replay" else "live")
+    stream(5_000_000, 5_033_000)
+    state.ranging_state.pending = why == "ranging pending"
+    state.imu_env_state.pending = why == "imu pending"
+    tick()
+    assert client.calls == []
+
+
 # --- set_profile ---------------------------------------------------------
 
 def test_set_profile_success_applies_manual_params_plus_imu_rate():
