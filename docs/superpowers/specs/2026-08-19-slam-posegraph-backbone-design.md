@@ -135,6 +135,10 @@ preset's `loop_closure`). What differs from this design:
 | DebugCapE, n=1 | start-to-end gap, ends excluded | 0.81 m | 0.29 m | not run |
 | officeFullScanAug6, n=1 | reference splat, median distance | 7.3 cm | 6.7 cm | 6.8 cm (no real change) |
 
+**It does not rescue a badly tracked recording.** With ends excluded, one run each: DebugCapB2
+(tracking lost on 3041 of 4790 frames) went 7.52 to 7.21 m, and DebugCapB3 7.92 to 7.50 m with
+only 5 matches. Revisits are searched within 4 m, so larger errors are out of reach.
+
 Null: the same DebugCapB1 matches with their corrections reversed gave 4.36 ± 1.01 m.
 
 **The pre-registered gate cannot be met as written.** It needs both coffee circuits, whose only
