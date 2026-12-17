@@ -114,6 +114,14 @@ class Progress:
     phase: str = "frames"
 
 
+def _failure_reason(exc: Exception) -> str:
+    text = str(exc).strip() or type(exc).__name__
+    if "out of memory" in text.lower():
+        return ("the GPU ran out of memory; free some (another program or VM may be using it) "
+                "or build on the CPU")
+    return text.splitlines()[0][:300]
+
+
 class PostProcessWorker:
     """Re-processes a recorded capture at full quality on a background
     thread. `frames` is the ctor arg (not a path) so this is unit-testable
@@ -296,9 +304,9 @@ class PostProcessWorker:
                 phase="failed",
             )
 
-    def _publish_construction_failure(self) -> None:
-        """Terminal, zero-progress publish for a failure so total there's no
-        `Mapper` to even ask for stats -- e.g. width/height are None because
+    def _publish_total_failure(self, exc: Exception) -> None:
+        """Terminal, zero-progress publish for a build that tracked nothing:
+        there is no usable `Mapper` -- e.g. width/height are None because
         `_load_frames` never decoded a single depth frame (a capture started
         mid-stream, after the device's one-time CALIB frame had already gone
         by, has nothing to transform raw frames with -- see
@@ -309,7 +317,8 @@ class PostProcessWorker:
         with self._lock:
             self._latest = Progress(
                 fraction=1.0, mesh=_empty_mesh(), trajectory=[], done=True,
-                stats={"frames": 0, "gap_m": 0.0, "path_m": 0.0, "verts": 0, "lost": 0},
+                stats={"frames": 0, "gap_m": 0.0, "path_m": 0.0, "verts": 0, "lost": 0,
+                       "error": _failure_reason(exc)}, phase="failed",
             )
 
     def run(self) -> None:
@@ -322,16 +331,16 @@ class PostProcessWorker:
         self._tracked = []
         try:
             mapper = Mapper(self._width, self._height, **self._mapper_kwargs)
-        except Exception:
+        except Exception as exc:
             # Belt-and-braces, same spirit as the per-frame guard below:
-            # construction itself can fail (see _publish_construction_failure)
+            # construction itself can fail (see _publish_total_failure)
             # and must not kill this thread silently.
-            self._publish_construction_failure()
+            self._publish_total_failure(exc)
             return
         if total == 0:
             self._publish(mapper, 0, 0, done=True)
             return
-        published_final = False
+        published_final, last_error = False, None
         for i, (depth, reflectance, confidence, quat, pressure, t_s) in enumerate(self._frames, start=1):
             if self._stop_evt.is_set():
                 return   # stopping mid-run: publish nothing further
@@ -353,7 +362,8 @@ class PostProcessWorker:
                 # publish the reason instead.
                 self._publish_capacity_failure(mapper, i, total, exc)
                 return
-            except Exception:
+            except Exception as exc:
+                last_error = exc
                 # Belt-and-braces (Mapper.step already degrades tracking-lost
                 # gracefully on its own): one bad frame must not kill this
                 # thread silently and leave `latest()` stuck mid-progress.
@@ -377,6 +387,9 @@ class PostProcessWorker:
             # loop above never hit its is_last publish -- still publish a
             # terminal result so a caller's latest() is never left stuck
             # mid-progress (or None) with the thread already dead.
+            if last_error is not None and not self._trajectory_timestamps:
+                self._publish_total_failure(last_error)
+                return
             self._publish_extracting_mesh(mapper, total, total)
             self._publish(mapper, total, total, done=True)
 

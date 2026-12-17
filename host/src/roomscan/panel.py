@@ -2281,7 +2281,7 @@ class ControlPanel:
         it, `_load_frames`/`TransformStage` can't transform a single raw
         frame in the just-recorded .bin, so the PostProcessWorker's Mapper
         never even gets real width/height (see showcase.py's
-        `_publish_construction_failure`, which keeps that case from hanging
+        `_publish_total_failure`, which keeps that case from hanging
         PROCESSING forever -- but the fix here is what makes the recording
         actually processable). `dispatch()` itself already reports "not
         available in replay" harmlessly when there's no live device, so this

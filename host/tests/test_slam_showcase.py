@@ -314,7 +314,8 @@ def test_mapper_construction_failure_still_publishes_terminal_no_crash(monkeypat
     assert latest is not None
     assert latest.done
     assert latest.fraction == 1.0
-    assert latest.stats == {"frames": 0, "gap_m": 0.0, "path_m": 0.0, "verts": 0, "lost": 0}
+    assert latest.stats["frames"] == latest.stats["verts"] == 0
+    assert latest.phase == "failed" and "width/height are None" in latest.stats["error"]
     assert latest.mesh is not None and len(latest.mesh.vertex.positions) == 0
 
 
@@ -331,6 +332,16 @@ def test_mapper_construction_failure_on_empty_capture_still_publishes(monkeypatc
     assert latest is not None
     assert latest.done
     assert latest.stats["verts"] == 0
+
+
+def test_a_gpu_that_is_full_is_reported_not_shown_as_an_empty_room(monkeypatch):
+    def full(*a, **kw):
+        raise RuntimeError("[Open3D Error] MemoryManagerCUDA.cpp:24 CUDA runtime error: out of memory")
+
+    monkeypatch.setattr("roomscan.slam.showcase.Mapper.step", full)
+    w = PostProcessWorker(_wall_sequence(3), W, H, voxel_size=0.02)
+    w.run()
+    assert w.latest().phase == "failed" and "GPU ran out of memory" in w.latest().stats["error"]
 
 
 def test_from_capture_classmethod_loads_via_slam_cli(monkeypatch):
