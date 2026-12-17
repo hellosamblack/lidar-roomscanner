@@ -400,8 +400,8 @@ class DetailedSlamPreset:
     implicitly: a Detailed sidecar must say exactly which quality settings made
     it.  ``per_frame_ms`` and ``global_opt_ms`` are calibration values, not
     claims; zero means **benchmark me** and the UI labels the estimate as such.
-    Loop closure is opt-in only after the two-circuit validation gate records an
-    accepted decision.
+    Loop closure is on by owner decision (2026-12-16, #110): the two-circuit gate
+    cannot judge it, so it rests on DebugCapB1 and the paired phone recording.
     """
     # 0.01, not the 0.005 this shipped with (2026-08-01). At 5 mm a room-sized
     # capture builds more blocks than Open3D's marching cubes can extract --
@@ -419,7 +419,7 @@ class DetailedSlamPreset:
     mesh_every: int = 25
     per_frame_ms: float = 0.0
     global_opt_ms: float = 0.0
-    loop_closure: bool = False
+    loop_closure: bool = True
     benchmark_note: str = "benchmark me on CUDA:0 with a full-room capture"
 
     @classmethod

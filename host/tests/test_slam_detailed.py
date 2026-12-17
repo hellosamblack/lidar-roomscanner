@@ -68,3 +68,11 @@ def test_capture_metadata_uses_header_time_and_detects_stream_9(tmp_path):
     info = web.scan_capture_metadata(p)
     assert info["has_stream_9"] and info["timestamped"]
     assert info["duration_s"] == 2.0
+
+
+def test_detailed_builds_close_loops_unless_told_not_to(tmp_path):
+    cfg = tmp_path / "roomscan.toml"
+    cfg.write_text("[slam.detailed]\nmax_iter = 6\n")
+    assert DetailedSlamPreset.load(cfg).loop_closure is True
+    cfg.write_text("[slam.detailed]\nloop_closure = false\n")
+    assert DetailedSlamPreset.load(cfg).loop_closure is False

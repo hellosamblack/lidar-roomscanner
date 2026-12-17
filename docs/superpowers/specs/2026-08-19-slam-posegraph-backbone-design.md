@@ -117,10 +117,10 @@ size of the drift — is why loop closure has stayed behind an evidence gate
 - No appearance-based loop detection — measured dead on this sensor (see the
   relocalization spec's IR spike); revisit candidates come from **pose proximity** only.
 
-## Outcome (2026-12-16): loop closure works offline; default still off
+## Outcome (2026-12-16): loop closure works offline; on for Detailed builds
 
 Shipped as `host/src/roomscan/slam/posegraph.py` (CLI `--close-loops`; Detailed builds read the
-preset's `loop_closure`). What differs from this design:
+preset's `loop_closure`, on by default; turn it off with `loop_closure = false` under `[slam.detailed]`). What differs from this design:
 
 - **No GTSAM.** Rotation stays at the SFLP attitude, which leaves the graph linear in the node
   positions: one weighted least-squares solve in NumPy. #115 is not needed for this.
@@ -144,8 +144,8 @@ Null: the same DebugCapB1 matches with their corrections reversed gave 4.36 ± 1
 **The pre-registered gate cannot be met as written.** It needs both coffee circuits, whose only
 revisits are the start and the end. Matching those two closes the metric by construction, and with
 the ends excluded there is nothing left to match (NoMnt: 0 matches in 10 of 10 runs). Judge by
-recordings with mid-route revisits, or by the paired phone recording. Turning the default on is
-therefore the owner's decision, not the gate's.
+recordings with mid-route revisits, or by the paired phone recording. The default was
+therefore the owner's decision, not the gate's: turned on 2026-12-16.
 
 **Comparing to the splat:** align every arm from the same pooled starting poses. Letting each arm
 pick its own start made this change look harmful on officeFullScanAug6 when it was neutral.
