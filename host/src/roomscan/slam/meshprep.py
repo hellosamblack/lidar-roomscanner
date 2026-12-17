@@ -140,7 +140,7 @@ class MeshPrep:
         # whole way. It cost 14x what it saved. web.py bounds the PUBLISH RATE
         # by payload size instead (`SlamRunner._mesh_bytes_per_s`), which is
         # free. Do not "fix" the dead budget by latching this on. The finished
-        # Detailed mesh IS bounded, in a child process: slam/viewmesh.py (#190).
+        # Detailed mesh IS bounded, in a separate child process (#190).
         # Optional off-thread packer (BUG-060). When set, `run_once` also
         # serialises the packet HERE, on this worker thread, so the caller's
         # event loop never pays for it. Kept optional so the shape of the

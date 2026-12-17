@@ -116,7 +116,7 @@ from ..slam.viewmesh import (DEFAULT_BYTE_CEILING as VIEW_BYTE_CEILING,
                              DEFAULT_VERTEX_BUDGET as VIEW_VERTEX_BUDGET, ViewMeshJob)
 from ..slam.metrics import write_tum
 from ..slam.frames import baro_height_m
-from ..slam.showcase import PostProcessWorker
+from ..slam.detailed_proc import BuildProcess, PackedMesh, PlyMesh as _PlyRef
 from ..splat import list_splats as list_splats_on_disk
 from ..splat import list_source_videos, slugify, splat_defaults
 from ..thin_render import (
@@ -3543,15 +3543,6 @@ def _last_tum_pose(path: Path) -> np.ndarray | None:
     return pose
 
 
-class _PlyRef:
-    """A saved Detailed mesh that is NOT loaded into this process: the view-mesh
-    child reads it from `path` (#190). Used as the identity token that
-    `DetailedRunner._last_mesh` de-dupes on, exactly as a live mesh object is."""
-
-    def __init__(self, path: Path):
-        self.path = Path(path)
-
-
 def _stat_sig(path: Path):
     try:
         st = Path(path).stat()
@@ -3564,7 +3555,7 @@ class DetailedRunner:
     """Server-owned offline reconstruction job for one immutable capture.
 
     Unlike ``SlamRunner`` this never receives the broadcaster's latest-wins
-    frames: it owns a ``PostProcessWorker`` loaded from the selected capture,
+    frames: it owns a ``BuildProcess`` (a child process) reading the selected capture,
     processes every frame, and exposes the same MESH presentation path.  The
     job intentionally survives a source/display switch; only shutdown stops it.
     """
@@ -3628,8 +3619,8 @@ class DetailedRunner:
             if status["current"] and not force:
                 return {"started": False, "reason": "current sidecar exists", "status": status}
             kw = self.preset.mapper_kwargs()
-            worker = PostProcessWorker.from_capture(
-                str(capture), mesh_every=self.preset.mesh_every,
+            worker = BuildProcess(
+                capture, scratch_dir=self.results_dir, mesh_every=self.preset.mesh_every,
                 loop_closure=self.preset.loop_closure, **kw)
             worker.start()
             prep = MeshPrep(vertex_budget=150000, fps_budget_ms=8.0,
@@ -3827,6 +3818,8 @@ class DetailedRunner:
                   "mesh_every": self.preset.mesh_every}
         if pose is not None:
             status["pose"] = pose
+        if (progress.stats or {}).get("error"):
+            status["reason"] = progress.stats["error"]
         return status
 
     def _retain(self, mesh_bytes: bytes | None) -> None:
@@ -3892,6 +3885,8 @@ class DetailedRunner:
             if cached_pose is not None:
                 state["pose"] = [round(float(v), 5) for v in cached_pose.reshape(-1)]
             return self._annotate_view(state), self._mesh_bytes
+        if isinstance(worker, BuildProcess):
+            worker.set_wall_mode(wall_mode)
         progress = worker.latest()
         if progress is None:
             return self.status(), None
@@ -3901,6 +3896,10 @@ class DetailedRunner:
             self._commit(capture, worker, progress)
             self._committed = True
             self._sidecar_fresh = _stat_sig(ply) not in (None, before)
+        if isinstance(progress.mesh, PackedMesh) and progress.mesh is not self._last_mesh:
+            self._last_mesh = progress.mesh
+            self._mesh_seq = progress.mesh.mesh_seq
+            self._retain(progress.mesh.data)
         owned = self._view_owns(progress.mesh)
         if (progress.done and self._committed and self._sidecar_fresh
                 and progress.mesh is not None and not owned):
@@ -3928,10 +3927,7 @@ class DetailedRunner:
             self._retire(worker, progress)
         return state, self._mesh_bytes
 
-    def _commit(self, capture: Path, worker: PostProcessWorker, progress) -> None:
-        if progress.mesh is None:
-            self._bus.publish("[detailed] no mesh; sidecar not written")
-            return
+    def _commit(self, capture: Path, worker, progress) -> None:
         error = (progress.stats or {}).get("error")
         if error:
             # The build stopped early (e.g. the map outgrew the GPU -- see
@@ -3942,6 +3938,9 @@ class DetailedRunner:
                               f"{(progress.stats or {}).get('frames', '?')}; "
                               f"sidecar NOT written: {error}")
             return
+        if progress.mesh is None:
+            self._bus.publish("[detailed] no mesh; sidecar not written")
+            return
         import open3d as o3d
         paths = sidecar_paths(capture, self.results_dir)
         self.results_dir.mkdir(parents=True, exist_ok=True)
@@ -3949,8 +3948,12 @@ class DetailedRunner:
         # the extension and refuses an opaque `.tmp` path.
         ply_tmp = paths["ply"].with_name(paths["ply"].stem + ".tmp.ply")
         tum_tmp = paths["tum"].with_name(paths["tum"].stem + ".tmp.tum")
-        mesh = progress.mesh.cpu() if hasattr(progress.mesh, "cpu") else progress.mesh
-        o3d.t.io.write_triangle_mesh(str(ply_tmp), mesh)
+        if isinstance(progress.mesh, _PlyRef):
+            os.replace(progress.mesh.path, ply_tmp)      # the build process already wrote it
+            progress.mesh.path = paths["ply"]
+        else:
+            mesh = progress.mesh.cpu() if hasattr(progress.mesh, "cpu") else progress.mesh
+            o3d.t.io.write_triangle_mesh(str(ply_tmp), mesh)
         write_tum(str(tum_tmp), worker.timestamps, progress.trajectory)
         os.replace(ply_tmp, paths["ply"])
         os.replace(tum_tmp, paths["tum"])

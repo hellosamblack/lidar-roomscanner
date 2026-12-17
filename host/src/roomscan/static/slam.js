@@ -822,7 +822,7 @@ export function createSlam(hub, sceneApi) {
         const haveSplitGap = !!(b.stats &&
             Number.isFinite(Number(b.stats.horizontal_gap_m)) &&
             Number.isFinite(Number(b.stats.vertical_gap_m)));
-        if (title) title.textContent = b.phase === 'failed' ? 'Detailed reconstruction could not load'
+        if (title) title.textContent = b.phase === 'failed' ? 'Detailed reconstruction failed'
             : done && driftFlagged ? 'Detailed reconstruction saved — vertical drift warning'
             : done ? 'Detailed reconstruction saved'
             : b.phase === 'loading_cached' ? 'Loading saved detailed reconstruction'
@@ -838,7 +838,7 @@ export function createSlam(hub, sceneApi) {
         renderDetailedResourceBars(detailedResources);
         const elapsed = fmtTime(Number(b.elapsed_s));
         const eta = fmtTime(Number(b.eta_s));
-        if (timing) timing.textContent = b.phase === 'failed' ? 'Loading failed'
+        if (timing) timing.textContent = b.phase === 'failed' ? 'Failed'
             : done
             ? `Completed in ${elapsed || '—'}`
             : `Elapsed ${elapsed || '0:00'} · ${eta ? 'ETA ' + eta : 'calculating ETA'}`;

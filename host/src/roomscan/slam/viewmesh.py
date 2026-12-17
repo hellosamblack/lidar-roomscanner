@@ -116,15 +116,29 @@ def build_view_bytes(ply: Path, *, wall_mode: str, mesh_seq: int,
     so the ceiling is a guarantee, not a hope. Raises `ViewMeshError` if it
     cannot be met or the mesh is empty."""
     import open3d as o3d
-    from .meshprep import prepare_packet
-    from ..server.session import pack_mesh
 
     t0 = time.perf_counter()
     legacy = o3d.io.read_triangle_mesh(str(ply))
-    source_vertices, source_triangles = len(legacy.vertices), len(legacy.triangles)
-    if source_vertices == 0 or source_triangles == 0:
+    if len(legacy.vertices) == 0 or len(legacy.triangles) == 0:
         raise ViewMeshError(f"saved mesh {Path(ply).name} is empty")
     read_s = time.perf_counter() - t0
+    data, info = pack_view(legacy, wall_mode=wall_mode, mesh_seq=mesh_seq,
+                           vertex_budget=vertex_budget, byte_ceiling=byte_ceiling,
+                           method=method, up=up)
+    return data, {**info, "read_s": round(read_s, 2),
+                  "total_s": round(time.perf_counter() - t0, 2)}
+
+
+def pack_view(legacy, *, wall_mode: str, mesh_seq: int,
+              vertex_budget: int = DEFAULT_VERTEX_BUDGET,
+              byte_ceiling: int = DEFAULT_BYTE_CEILING,
+              method: str = DEFAULT_METHOD, up=None) -> tuple[bytes, dict]:
+    """`build_view_bytes` for a mesh already in memory."""
+    import open3d as o3d
+    from .meshprep import prepare_packet
+    from ..server.session import pack_mesh
+
+    source_vertices, source_triangles = len(legacy.vertices), len(legacy.triangles)
 
     # The bound is on what is DELIVERED. A split-wall packet duplicates the
     # vertices shared by wall and non-wall triangles (~15-25% measured on the AshOffice mesh), so aim a
@@ -161,9 +175,7 @@ def build_view_bytes(ply: Path, *, wall_mode: str, mesh_seq: int,
             "view_triangles": len(small.triangles),
             "simplified": bool(pkt.decimated), "vertex_budget": int(vertex_budget),
             "attempts": attempts, "bytes": len(data), "byte_ceiling": byte_ceiling,
-            "read_s": round(read_s, 2), "simplify_s": round(simplify_s, 2),
-            "prep_pack_s": round(pack_s, 2),
-            "total_s": round(time.perf_counter() - t0, 2)}
+            "simplify_s": round(simplify_s, 2), "prep_pack_s": round(pack_s, 2)}
     return data, info
 
 
