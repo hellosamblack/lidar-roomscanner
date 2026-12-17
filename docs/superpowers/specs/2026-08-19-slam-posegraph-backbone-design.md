@@ -116,3 +116,32 @@ size of the drift — is why loop closure has stayed behind an evidence gate
 - No relocalization — separate spec; 6.D keeps it out of scope deliberately.
 - No appearance-based loop detection — measured dead on this sensor (see the
   relocalization spec's IR spike); revisit candidates come from **pose proximity** only.
+
+## Outcome (2026-12-16): loop closure works offline; default still off
+
+Shipped as `host/src/roomscan/slam/posegraph.py` (CLI `--close-loops`; Detailed builds read the
+preset's `loop_closure`). What differs from this design:
+
+- **No GTSAM.** Rotation stays at the SFLP attitude, which leaves the graph linear in the node
+  positions: one weighted least-squares solve in NumPy. #115 is not needed for this.
+- **Two matching rounds**: a wide search, then a near search around the corrected path.
+- **No per-node store (#150)**: the map is rebuilt by re-integrating the recording.
+
+| Recording | Judge | Before | Round 1 | Both rounds |
+|---|---|---|---|---|
+| DebugCapB1, n=10 | start-to-end gap, 10 s at each end excluded from matching | 2.60 ± 0.54 m | 1.02 ± 0.20 m | 1.03 ± 0.21 m |
+| AshOffice, n=6 | phone path (RTAB-Map), RMSE | 0.99 ± 0.14 m | 0.31 ± 0.01 m | 0.27 ± 0.03 m |
+| AshOffice, n=6 | phone mesh, median surface error | 21.0 ± 2.1 cm | 8.0 ± 0.3 cm | 7.3 ± 0.3 cm |
+| DebugCapE, n=1 | start-to-end gap, ends excluded | 0.81 m | 0.29 m | not run |
+| officeFullScanAug6, n=1 | reference splat, median distance | 7.3 cm | 6.7 cm | 6.8 cm (no real change) |
+
+Null: the same DebugCapB1 matches with their corrections reversed gave 4.36 ± 1.01 m.
+
+**The pre-registered gate cannot be met as written.** It needs both coffee circuits, whose only
+revisits are the start and the end. Matching those two closes the metric by construction, and with
+the ends excluded there is nothing left to match (NoMnt: 0 matches in 10 of 10 runs). Judge by
+recordings with mid-route revisits, or by the paired phone recording. Turning the default on is
+therefore the owner's decision, not the gate's.
+
+**Comparing to the splat:** align every arm from the same pooled starting poses. Letting each arm
+pick its own start made this change look harmful on officeFullScanAug6 when it was neutral.
