@@ -251,3 +251,44 @@ def test_chunked_with_single_chunk_covering_everything_matches_whole_grid_call()
         weight_threshold=m.weight_threshold, chunk_blocks=1000, halo=1)
     assert len(chunked.vertex.positions) == len(whole.vertex.positions)
     assert len(chunked.triangle.indices) == len(whole.triangle.indices)
+
+
+# ---- #111: automatic fallback above the ceiling, offline opt-in only -------
+
+def _welded_whole(m):
+    from roomscan.slam.chunked_mesher import weld_meshes
+    return weld_meshes([m._vbg.extract_triangle_mesh(m.weight_threshold)], device=CPU)
+
+
+def test_auto_chunk_above_ceiling_matches_welded_whole_grid(monkeypatch):
+    from roomscan.slam import tsdf as tsdf_mod
+    m = _build_wide_wall_map()
+    ref = _welded_whole(m)             # whole-grid reference, taken BEFORE lowering the ceiling
+    blocks, _ = m.block_usage()
+    monkeypatch.setattr(tsdf_mod, "_MAX_SAFE_EXTRACT_BLOCKS", blocks - 1)
+
+    out = m.mesh(auto_chunk=True, chunk_blocks=4)
+
+    assert len(out.vertex.positions) == len(ref.vertex.positions) > 1000
+    assert len(out.triangle.indices) == len(ref.triangle.indices)
+    assert (boundary_edge_count(out.triangle.indices.numpy())
+            == boundary_edge_count(ref.triangle.indices.numpy()))
+
+
+def test_default_mesh_above_ceiling_still_refuses(monkeypatch):
+    """The live path calls mesh() with no kwargs and must keep its fast refusal."""
+    from roomscan.slam import tsdf as tsdf_mod
+    m = _build_wide_wall_map()
+    monkeypatch.setattr(tsdf_mod, "_MAX_SAFE_EXTRACT_BLOCKS", m.block_usage()[0] - 1)
+    with pytest.raises(tsdf_mod.TsdfCapacityError):
+        m.mesh()
+
+
+def test_auto_chunk_below_ceiling_uses_the_whole_grid_path(monkeypatch):
+    from roomscan.slam import chunked_mesher as cm
+    m = _build_wide_wall_map()
+    def boom(*a, **k):
+        raise AssertionError("chunked path used below the ceiling")
+    monkeypatch.setattr(cm, "chunked_extract_triangle_mesh", boom)
+    out = m.mesh(auto_chunk=True)
+    assert len(out.vertex.positions) > 1000

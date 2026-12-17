@@ -587,7 +587,7 @@ class TsdfMap:
             o3d.core.cuda.release_cache()
             self.cache_releases += 1
 
-    def mesh(self, *, chunked: bool = False,
+    def mesh(self, *, chunked: bool = False, auto_chunk: bool = False,
              chunk_blocks: int | None = None, halo: int = 1) -> o3d.t.geometry.TriangleMesh:
         """`chunked=False` (default) is byte-identical to the original
         behavior, including `_check_extractable()`'s refusal above
@@ -603,7 +603,17 @@ class TsdfMap:
         counts, zero boundary-edge delta) to the unchunked path on a map
         below the ceiling, see `test_chunked_mesher.py`. `chunk_blocks`
         defaults to `chunked_mesher.DEFAULT_CHUNK_BLOCKS` when omitted.
+
+        `auto_chunk=True` is the OFFLINE opt-in: whole-grid extraction below
+        `_MAX_SAFE_EXTRACT_BLOCKS` (measured ~8x faster than chunked), the
+        chunked path above it instead of raising `TsdfCapacityError`. Measured
+        on DebugCapB1 at 5 mm: 495,260 blocks -> 7.9M vertices in ~94 s, i.e.
+        far too long to hold the GIL on the live path -- which therefore keeps
+        the default (`auto_chunk=False`) and its fast refusal.
         """
+        if auto_chunk and not chunked and not self._empty \
+                and int(self._vbg.hashmap().size()) > _MAX_SAFE_EXTRACT_BLOCKS:
+            chunked = True
         if self._empty:
             # `extract_triangle_mesh()` raises a C++ HashMap error ("Input
             # number of keys should > 0") on an empty map -- e.g. the very

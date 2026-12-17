@@ -835,8 +835,10 @@ class Mapper:
         except Exception:
             pass          # keep the previous reading rather than reporting a fake 0
 
-    def mesh(self):
-        return self._tsdf.mesh()
+    def mesh(self, **kwargs):
+        """Passthrough to `TsdfMap.mesh`; offline callers pass `auto_chunk=True`
+        to extract past the block ceiling (#111). No kwargs = the live behaviour."""
+        return self._tsdf.mesh(**kwargs)
 
     def map_point_cloud(self):
         return self._tsdf.point_cloud()
