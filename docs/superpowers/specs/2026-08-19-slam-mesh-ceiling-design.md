@@ -1,11 +1,25 @@
 # Lifting the mesh-extraction ceiling
 
-**Status:** Specced (priority/later)
+**Status:** Step 3 shipped for offline builds (2026-12-16); steps 1, 2 and 4 not done
 **Date:** 2026-08-19
 **Issues:** #111 (lift the mesh-extraction ceiling)
 **Companion specs:** native engine (`2026-08-19-slam-native-engine-design.md`, nvblox is
 the escalation path), pose-graph backbone (per-node meshing is an alternative answer),
 integration admission control (#149 slows block growth upstream)
+
+## Outcome (2026-12-16)
+
+`TsdfMap.mesh(auto_chunk=True)`, used by the CLI and by Detailed's final mesh, extracts in pieces
+above 250k blocks. `DebugCapB1` at 5 mm: 495,260 blocks, 7.92M vertices, 94 s on the CPU.
+
+- **The ceiling is not CUDA-only.** Whole-grid CPU extraction segfaults at 269,852 blocks.
+- **No seams.** Pieces equal the welded whole-grid mesh exactly (vertices, triangles, open edges) at
+  28k blocks (10 mm) and 244k blocks (5 mm). Raw Open3D output carries a few duplicate vertices
+  (395 of 4.1M) that welding removes, so compare against the *welded* mesh.
+- **About 9x slower** than whole-grid below the ceiling (51.7 s against 5.8 s at 244k blocks), so
+  the blocking-cost kill criterion holds for live SLAM, which still refuses.
+- **Open:** whether 5 mm looks better than 10 mm (third kill criterion), CUDA grids, and step 1's
+  re-bisect on a newer Open3D. The 10 mm default stands.
 
 ## Problem
 
