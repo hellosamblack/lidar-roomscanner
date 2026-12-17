@@ -139,6 +139,32 @@ def _extract_chunk_mesh(coord_to_buf: dict, value_tensors: list,
     return sub.extract_triangle_mesh(weight_threshold)
 
 
+def _unique_rows(a: np.ndarray, *, want_inverse: bool = True):
+    """(first_index, inverse, counts) of the unique rows of an (N, k) int array.
+
+    `np.unique(axis=0)` sorts a structured-void view and is ~10x slower than
+    this on multi-million-row inputs (measured on a 1.4M-triangle mesh); a
+    stable `lexsort` keeps the lowest original index first in each group, so
+    `first_index` is the first occurrence, as before."""
+    n = len(a)
+    if n == 0:
+        z = np.zeros(0, dtype=np.int64)
+        return z, z, z
+    order = np.lexsort(a.T[::-1])
+    s = a[order]
+    new = np.empty(n, dtype=bool)
+    new[0] = True
+    new[1:] = (s[1:] != s[:-1]).any(axis=1)
+    gid = np.cumsum(new) - 1
+    starts = np.flatnonzero(new)
+    counts = np.diff(np.append(starts, n))
+    inverse = None
+    if want_inverse:
+        inverse = np.empty(n, dtype=np.int64)
+        inverse[order] = gid
+    return order[starts], inverse, counts
+
+
 def weld_meshes(meshes: list[o3d.t.geometry.TriangleMesh], *,
                  device: o3d.core.Device, tolerance_m: float = 1e-6
                  ) -> o3d.t.geometry.TriangleMesh:
@@ -173,37 +199,30 @@ def weld_meshes(meshes: list[o3d.t.geometry.TriangleMesh], *,
     # `tolerance_m` and dedupe on that key -- positions within tolerance
     # collide to the same key regardless of float noise between two
     # independently-run extractions.
+    # Vectorised (np.unique) -- the per-vertex Python loop this replaced is
+    # O(N) interpreter time and a 5 mm room has millions of vertices. First
+    # occurrence wins for position/colour, in first-seen order, exactly as the
+    # loop did.
     quant = np.round(V / tolerance_m).astype(np.int64)
-    uniq: dict[tuple[int, int, int], int] = {}
-    remap = np.empty(len(V), dtype=np.int64)
-    new_pos: list = []
-    new_col: list = []
-    for i in range(len(V)):
-        key = (int(quant[i, 0]), int(quant[i, 1]), int(quant[i, 2]))
-        j = uniq.get(key)
-        if j is None:
-            j = len(new_pos)
-            uniq[key] = j
-            new_pos.append(V[i])
-            new_col.append(C[i])
-        remap[i] = j
-    Vn = np.asarray(new_pos, dtype=np.float32) if new_pos else np.zeros((0, 3), dtype=np.float32)
-    Cn = np.asarray(new_col, dtype=np.float32) if new_col else np.zeros((0, 3), dtype=np.float32)
+    first, inverse, _ = _unique_rows(quant)
+    order = np.argsort(first, kind="stable")          # unique-id -> first-seen rank
+    rank = np.empty_like(order)
+    rank[order] = np.arange(len(order))
+    remap = rank[inverse]
+    keep_v = first[order]
+    Vn = V[keep_v].astype(np.float32)
+    Cn = C[keep_v].astype(np.float32)
     Tn = remap[T] if len(T) else np.zeros((0, 3), dtype=np.int64)
 
     # Dedupe triangles that now reference the same three welded vertices --
     # produced when an entire block's isosurface was recomputed in more than
     # one chunk (see module docstring). Order-independent (sorted vertex-id
     # triple) so winding order can't hide a duplicate.
-    seen: set[tuple[int, int, int]] = set()
-    keep_rows: list = []
-    for row in Tn:
-        key = tuple(sorted(int(x) for x in row))
-        if key in seen:
-            continue
-        seen.add(key)
-        keep_rows.append(row)
-    Tf = np.asarray(keep_rows, dtype=np.int32) if keep_rows else np.zeros((0, 3), dtype=np.int32)
+    if len(Tn):
+        tfirst, _, _ = _unique_rows(np.sort(Tn, axis=1), want_inverse=False)
+        Tf = Tn[np.sort(tfirst)].astype(np.int32)
+    else:
+        Tf = np.zeros((0, 3), dtype=np.int32)
 
     out = o3d.t.geometry.TriangleMesh(device=device)
     out.vertex.positions = o3d.core.Tensor(Vn, device=device)
@@ -220,12 +239,11 @@ def boundary_edge_count(triangle_indices: np.ndarray) -> int:
     running exactly along the partition planes)."""
     if len(triangle_indices) == 0:
         return 0
-    edges: dict[tuple[int, int], int] = {}
-    for a, b, c in triangle_indices:
-        for u, v in ((a, b), (b, c), (c, a)):
-            key = (int(u), int(v)) if u < v else (int(v), int(u))
-            edges[key] = edges.get(key, 0) + 1
-    return sum(1 for n in edges.values() if n == 1)
+    t = np.asarray(triangle_indices, dtype=np.int64)
+    e = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]], axis=0)
+    e.sort(axis=1)
+    _, _, counts = _unique_rows(e, want_inverse=False)
+    return int((counts == 1).sum())
 
 
 def chunked_extract_triangle_mesh(vbg: o3d.t.geometry.VoxelBlockGrid, *,
