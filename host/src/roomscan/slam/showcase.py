@@ -187,7 +187,7 @@ class PostProcessWorker:
             r, grid, report = correct_run(self._tracked, mapper, self._trajectory_timestamps)
             if grid is None:
                 return None, None, report
-            return grid.mesh(), list(r.poses), report
+            return grid.mesh(auto_chunk=True), list(r.poses), report
         except Exception as exc:
             return None, None, {"enabled": True, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -196,7 +196,7 @@ class PostProcessWorker:
         if done and self._loop_closure and self._tracked:
             mesh, trajectory, closure = self._close_loops(mapper, total)
         if mesh is None:
-            mesh, trajectory = mapper.mesh(), mapper.trajectory
+            mesh, trajectory = mapper.mesh(auto_chunk=done), mapper.trajectory
         stats = None
         if done:
             tstats = _metrics.trajectory_stats(trajectory)
@@ -260,6 +260,13 @@ class PostProcessWorker:
                 stats=None,
                 phase="extracting_mesh",
             )
+
+    def _publish_no_preview(self, mapper: Mapper, frames_done: int, total: int) -> None:
+        """Frame progress only; the last preview mesh stays on screen."""
+        with self._lock:
+            mesh = self._latest.mesh if self._latest is not None else None
+            self._latest = Progress(frames_done / total, mesh, list(mapper.trajectory),
+                                    False, None, "frames")
 
     def _publish_capacity_failure(self, mapper: Mapper, frames_done: int,
                                   total: int, exc: Exception) -> None:
@@ -357,12 +364,13 @@ class PostProcessWorker:
                 try:
                     self._publish(mapper, i, total, done=is_last)
                 except TsdfCapacityError as exc:
-                    # The map has grown past what Open3D can extract. Every
-                    # later publish would hit the same wall and the build's
-                    # whole product is that final mesh, so stop here rather
-                    # than integrate 1800 more frames toward nothing.
-                    self._publish_capacity_failure(mapper, i, total, exc)
-                    return
+                    if is_last:
+                        self._publish_capacity_failure(mapper, i, total, exc)
+                        return
+                    # Too many blocks for a quick preview. The final mesh is
+                    # still possible, in pieces (`auto_chunk`), but that takes a
+                    # minute or more: skip previews and keep integrating (#111).
+                    self._publish_no_preview(mapper, i, total)
                 published_final = published_final or is_last
         if not published_final:
             # Every remaining frame (at least the last one) raised, so the

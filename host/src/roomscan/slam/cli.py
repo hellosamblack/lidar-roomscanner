@@ -278,8 +278,8 @@ def _close_loops(frames, mapper, ts):
           f"{rep['start_end_gap_before_m']:.2f} -> {rep['start_end_gap_after_m']:.2f} m")
     if not r.edges:
         print("[slam] no revisit matched: the map is unchanged")
-        return mapper.mesh(), mapper.trajectory, rep
-    return grid.mesh(), list(r.poses), rep
+        return mapper.mesh(auto_chunk=True), mapper.trajectory, rep
+    return grid.mesh(auto_chunk=True), list(r.poses), rep
 
 
 def _icp_trace_window(value: str) -> tuple[float, float]:
@@ -462,7 +462,7 @@ def main(argv=None) -> int:
     if args.close_loops:
         mesh, poses, report["loop_closure"] = _close_loops(frames, mapper, ts)
     else:
-        mesh, poses = mapper.mesh(), mapper.trajectory
+        mesh, poses = mapper.mesh(auto_chunk=True), mapper.trajectory
     # mesh() may live on a non-CPU compute device (--device); write_triangle_mesh
     # is host-side I/O -- .cpu() is a no-op when it's already on CPU.
     o3d.t.io.write_triangle_mesh(args.out_mesh, mesh.cpu())

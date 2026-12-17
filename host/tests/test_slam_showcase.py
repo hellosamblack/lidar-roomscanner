@@ -365,9 +365,12 @@ def test_start_is_idempotent_when_already_running():
 
 
 class _CapacityMapper:
-    """A Mapper whose mesh() starts crashing once `fail_after` frames are in."""
+    """A Mapper that refuses previews once `fail_after` frames are in, and refuses
+    the piecewise final mesh too unless `chunks` is set."""
 
-    def __init__(self, fail_after):
+    def __init__(self, fail_after, chunks=False):
+        self.chunks = chunks
+        self.mesh_calls = []
         self.fail_after = fail_after
         self.trajectory = []
         self.tracking_lost_count = 0
@@ -378,8 +381,9 @@ class _CapacityMapper:
         self.trajectory.append(np.eye(4))
         return None
 
-    def mesh(self):
-        if self._n > self.fail_after:
+    def mesh(self, auto_chunk=False):
+        self.mesh_calls.append((self._n, auto_chunk))
+        if self._n > self.fail_after and not (auto_chunk and self.chunks):
             raise TsdfCapacityError("map has 250224 active blocks; coarsen voxel_size")
         return _empty_mesh()
 
@@ -390,30 +394,28 @@ def _worker_over(n_frames, mesh_every=25):
     return PostProcessWorker(frames, 4, 4, mesh_every=mesh_every)
 
 
-def test_a_map_that_outgrows_open3d_stops_the_build_and_says_why(monkeypatch):
+def test_a_map_too_big_for_previews_still_finishes(monkeypatch):
+    mapper = _CapacityMapper(fail_after=50, chunks=True)
+    monkeypatch.setattr(showcase, "Mapper", lambda *a, **kw: mapper)
     w = _worker_over(200)
-    monkeypatch.setattr(showcase, "Mapper", lambda *a, **kw: _CapacityMapper(fail_after=50))
+    w.run()
+    p = w.latest()
+    assert p.done and p.phase != "failed" and p.fraction == 1.0
+    assert p.stats["frames"] == 200 and "error" not in p.stats
+    # Only the last mesh may take the slow piecewise route.
+    assert [n for n, chunked in mapper.mesh_calls if chunked] == [200]
+
+
+def test_a_final_mesh_that_cannot_be_extracted_fails_and_says_why(monkeypatch):
+    mapper = _CapacityMapper(fail_after=50)
+    monkeypatch.setattr(showcase, "Mapper", lambda *a, **kw: mapper)
+    w = _worker_over(200)
     w.run()
     p = w.latest()
     assert p.done and p.phase == "failed"
     assert "voxel_size" in p.stats["error"]
-    # Stopped at the wall, did not grind through the remaining 125 frames.
-    assert p.stats["frames"] == 75
-    assert p.fraction < 1.0, "a stopped build must not report as complete"
-
-
-def test_a_stopped_build_keeps_the_last_good_mesh_rather_than_extracting_again(monkeypatch):
-    """Re-extracting here would segfault: the map is past the wall. Verified on
-    DebugCapB1 -- the guard fires, and mapper.mesh() straight after dies."""
-    w = _worker_over(200)
-    mapper = _CapacityMapper(fail_after=50)
-    monkeypatch.setattr(showcase, "Mapper", lambda *a, **kw: mapper)
-    w.run()
-    calls_before = mapper._n
-    p = w.latest()
-    assert p.mesh is not None
-    # No further mesh() attempt was made after the failure.
-    assert mapper._n == calls_before
+    assert p.fraction == 1.0 and p.mesh is not None      # every frame went in; the last preview is kept
+    assert mapper.mesh_calls[-1] == (200, True)          # no attempt after the failure
 
 
 def test_a_normal_build_is_unaffected(monkeypatch):

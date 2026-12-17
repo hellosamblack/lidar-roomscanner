@@ -369,7 +369,10 @@ class _CountingHashmap:
 
 
 def _fake_map(block_count, size_fn):
-    m = TsdfMap(voxel_size=0.02, block_count=block_count)
+    # Claim the capacity instead of allocating it: 1M real blocks is 10 GB, and
+    # parallel workers doing that got OOM-killed.
+    m = TsdfMap(voxel_size=0.02, block_count=16)
+    m.block_count = block_count
     hm = _CountingHashmap(size_fn)
     m._vbg = types.SimpleNamespace(hashmap=lambda: hm)
     return m, hm
