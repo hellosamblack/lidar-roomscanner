@@ -282,7 +282,9 @@ def find_edges(depth_mm, confidence, poses, ts, nodes, cfg: PoseGraphConfig, wor
     global _job
     cand = find_candidates(poses, ts, nodes, cfg)
     while len(cand) > cfg.max_candidates and cfg.candidate_every < len(nodes):
-        cfg = (replace(cfg, revisit_sep_s=10.0) if cfg.revisit_sep_s <= 0.0
+        # In small steps: one big cut took 1343 candidates to 240 and left only 2
+        # of 24 usable matches to steer a whole recording.
+        cfg = (replace(cfg, revisit_sep_s=max(1.0, 1.5 * cfg.revisit_sep_s)) if cfg.revisit_sep_s < 10.0
                else replace(cfg, candidate_every=2 * cfg.candidate_every))
         cand = find_candidates(poses, ts, nodes, cfg)
     if workers > 1 and len(cand) >= 4 * workers:

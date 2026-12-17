@@ -3885,6 +3885,8 @@ class DetailedRunner:
             if cached_pose is not None:
                 state["pose"] = [round(float(v), 5) for v in cached_pose.reshape(-1)]
             return self._annotate_view(state), self._mesh_bytes
+        if worker is None:             # a failed build, already released
+            return self.status(), self._mesh_bytes
         if isinstance(worker, BuildProcess):
             worker.set_wall_mode(wall_mode)
         progress = worker.latest()
@@ -3893,7 +3895,15 @@ class DetailedRunner:
         if progress.done and not self._committed:
             ply = sidecar_paths(capture, self.results_dir)["ply"]
             before = _stat_sig(ply)
-            self._commit(capture, worker, progress)
+            try:
+                self._commit(capture, worker, progress)
+            except Exception as exc:
+                # poll() runs inside the broadcaster: raising here would end
+                # telemetry for every connected browser, not just this build.
+                log.exception("saving the Detailed build of %s failed", capture.name)
+                progress.stats = {**(progress.stats or {}),
+                                  "error": f"could not save the map: {exc}"}
+                progress.phase = "failed"
             self._committed = True
             self._sidecar_fresh = _stat_sig(ply) not in (None, before)
         if isinstance(progress.mesh, PackedMesh) and progress.mesh is not self._last_mesh:
@@ -3909,6 +3919,7 @@ class DetailedRunner:
             self._offer_view(progress.mesh, sidecar_paths(capture, self.results_dir)["ply"],
                              wall_mode)
         elif (not owned and progress.mesh is not None
+                and not isinstance(progress.mesh, _PlyRef)
                 and progress.mesh is not self._last_mesh):
             self._mesh_seq += 1
             prep.submit(progress.mesh, mesh_seq=self._mesh_seq, glow_origin=None, wall_mode=wall_mode)
@@ -3919,6 +3930,13 @@ class DetailedRunner:
         state = self.status() or {}
         state.update({"type": "detailed", "mesh_seq": self._mesh_seq})
         self._annotate_view(state)
+        if progress.done and progress.phase == "failed":
+            # Let go of the build, or it would block opening any saved map.
+            with self._lock:
+                if self._worker is worker:
+                    self._worker, self._load_error = None, state.get("reason", "build failed")
+            worker.stop()
+            return state, self._mesh_bytes
         # Retire only once the mesh is actually packed, so the completion banner
         # stays up for the whole extract-and-pack tail rather than vanishing the
         # instant the sidecar lands.

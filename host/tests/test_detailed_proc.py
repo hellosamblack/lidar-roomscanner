@@ -131,3 +131,38 @@ def test_stop_kills_a_running_child(tmp_path):
     b.stop()
     assert b._proc.poll() is not None and time.monotonic() - t0 < 5
     assert b.latest() is None                         # a deliberate stop is not a failure
+
+
+def _poll_to_the_end(runner, seconds=60):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and runner._worker is not None:
+        state, _ = runner.poll("split")
+        time.sleep(0.02)
+    return state
+
+
+def _runner(tmp_path, b):
+    runner = web.DetailedRunner(bus=LogBus(), results_dir=tmp_path / "results")
+    runner._worker, runner._capture, runner._started_at = b, tmp_path / "take.bin", time.monotonic()
+    runner._meshprep = type("Prep", (), {"latest": lambda s: None, "stop": lambda s: None})()
+    return runner
+
+
+def test_a_recording_with_no_surface_is_a_failed_build(tmp_path):
+    b = _build(tmp_path, REAL.replace(" * 1000)", " * 0)"), mesh_every=3, voxel_size=0.02, device="CPU:0")
+    b.start()
+    state = _poll_to_the_end(_runner(tmp_path, b))
+    assert state["phase"] == "failed" and "no surface" in state["reason"]
+    assert not list((tmp_path / "results").iterdir())
+
+
+def test_a_map_that_cannot_be_saved_does_not_raise_into_the_broadcaster(tmp_path, monkeypatch):
+    (tmp_path / "take.bin").write_bytes(b"x")
+    b = _build(tmp_path, REAL, mesh_every=3, voxel_size=0.02, device="CPU:0")
+    b.start()
+    runner = _runner(tmp_path, b)
+    monkeypatch.setattr(runner, "_commit", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    state = _poll_to_the_end(runner)
+    assert state["phase"] == "failed" and "disk full" in state["reason"]
+    assert runner.poll("split")[0]["reason"] == state["reason"]      # still shown, build released
+    assert runner._worker is None

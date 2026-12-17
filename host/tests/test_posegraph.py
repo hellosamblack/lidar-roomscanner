@@ -161,3 +161,16 @@ def test_cli_close_loops_rebuilds_the_map_and_reports(tmp_path, monkeypatch):
     last = [float(v) for v in out["t.tum"].read_text().split("\n")[-2].split()]
     assert last[1] == pytest.approx(seen["poses"][-1, 0, 3] + 0.5, abs=1e-4)
     assert out["m.ply"].stat().st_size > 0
+
+
+def test_thinning_removes_no_more_candidates_than_it_has_to(monkeypatch):
+    poses, ts = np.tile(np.eye(4), (600, 1, 1)), np.arange(600) * 0.2
+    nodes = np.arange(0, 600, 10)
+    monkeypatch.setattr(G, "Submaps", lambda *a: None)
+    monkeypatch.setattr(G, "_register_candidate", lambda c: None)
+    cfg = G.PoseGraphConfig(candidate_every=1)
+    total = len(G.find_candidates(poses, ts, nodes, cfg))
+    for limit in (total - 1, total // 2, total // 5):
+        cfg.max_candidates = limit
+        _, _, n = G.find_edges(None, None, poses, ts, nodes, cfg)
+        assert limit / 3 < n <= limit

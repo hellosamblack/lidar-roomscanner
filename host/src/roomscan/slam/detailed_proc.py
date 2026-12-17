@@ -211,7 +211,9 @@ def run(capture: str, folder: Path, options: dict, out) -> None:
             _send(out, fraction=p.fraction, phase=p.phase, total=total, done=False, stats=None, **msg)
     previews.finish()
     if not (p.stats or {}).get("error"):
-        o3d.t.io.write_triangle_mesh(str(folder / "mesh.ply"), p.mesh.cpu())
+        # Open3D reports an empty mesh by returning False, not by raising.
+        if p.mesh is None or not o3d.t.io.write_triangle_mesh(str(folder / "mesh.ply"), p.mesh.cpu()):
+            raise RuntimeError("the recording produced no surface to save")
         np.savez(folder / "path.npz", poses=np.array(p.trajectory).reshape(-1, 4, 4),
                  timestamps=worker.timestamps)
     _send(out, fraction=p.fraction, phase=p.phase, total=total, done=True, stats=p.stats)
